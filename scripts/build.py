@@ -240,6 +240,8 @@ def ndk_prebuilt_dir() -> str:
         return "windows-x86_64"
     if system == "darwin":
         return "darwin-arm64" if machine in ("arm64", "aarch64") else "darwin-x86_64"
+    if machine in ("arm64", "aarch64"):
+        return "linux-arm64"
     return "linux-x86_64"
 
 

@@ -14,7 +14,12 @@ const LOG_LEVEL_INFO: i32 = 2;
 const LOG_LEVEL_WARN: i32 = 3;
 const LOG_LEVEL_ERROR: i32 = 4;
 
-const CURRENT_LOG_LEVEL: i32 = LOG_LEVEL_DEBUG;
+// release 构建只记 Info 及以上，削减高频诊断日志的写入量；debug 构建保留 Debug 便于排障
+const CURRENT_LOG_LEVEL: i32 = if option_env!("SRX_BUILD_DEBUG").is_some() {
+    LOG_LEVEL_DEBUG
+} else {
+    LOG_LEVEL_INFO
+};
 const DEFAULT_LOG_TAG: &str = "StorageRedirect";
 const STATS_LOG_TAG: &str = "Stats";
 

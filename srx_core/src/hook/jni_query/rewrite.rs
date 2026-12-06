@@ -24,17 +24,20 @@ pub(crate) fn rewrite_cursor_storage_path_for_caller(
     if caller_uid < 0 {
         return None;
     }
-    let (path_text, _) = split_storage_path(original_text)?;
+    let (path_text, has_file_scheme) = split_storage_path(original_text)?;
     let caller_package = resolve_caller_package(caller_uid, path_text);
     if caller_package.is_empty() {
         return None;
     }
+    let caller_match = classify_path_by_caller_real_paths(path_text, &caller_package, caller_uid);
+    // 不可访问目录的真实条目没有可用副本，查询结果一律隐藏
+    if matches!(caller_match, CallerRealPathMatch::Denied) {
+        sample_row_log("denied", path_text, "", has_file_scheme, true);
+        return Some(String::new());
+    }
     // 只读目录的真实条目在沙盒中没有副本，不能当作缺失目标隐藏
-    let can_hide_rows = !preserve_missing_target
-        && !matches!(
-            classify_path_by_caller_real_paths(path_text, &caller_package, caller_uid),
-            CallerRealPathMatch::ReadOnly
-        );
+    let can_hide_rows =
+        !preserve_missing_target && !matches!(caller_match, CallerRealPathMatch::ReadOnly);
     with_caller(&caller_package, caller_uid, || {
         rewrite_cursor_storage_path_with_mode(original_text, can_hide_rows)
     })
@@ -63,6 +66,22 @@ pub(crate) fn resolve_redirect_target_for_caller(path: &str, caller_uid: i32) ->
         return None;
     }
     Some(decision.new_path)
+}
+
+// 不可访问目录及其条目不允许代写删改与写入
+pub(crate) fn is_denied_path_for_caller(path: &str, caller_uid: i32) -> bool {
+    crate::hook::refresh_runtime_config_throttled();
+    if caller_uid < 0 {
+        return false;
+    }
+    let caller_package = resolve_caller_package(caller_uid, path);
+    if caller_package.is_empty() {
+        return false;
+    }
+    matches!(
+        classify_path_by_caller_real_paths(path, &caller_package, caller_uid),
+        CallerRealPathMatch::Denied
+    )
 }
 
 // 只读目录中真实存在的文件不允许代写删改；应用经代写写入沙盒的文件不受限制

@@ -16,6 +16,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.storage.redirect.x.data.model.RealPathRuleMode
 import com.storage.redirect.x.ui.component.PillButton
+import com.storage.redirect.x.ui.component.STATUS_DENIED_COLOR
 import com.storage.redirect.x.ui.component.STATUS_READONLY_COLOR
 import top.yukonga.miuix.kmp.basic.ButtonDefaults
 import top.yukonga.miuix.kmp.basic.Checkbox
@@ -41,11 +42,12 @@ internal fun browserColors(): BrowserColors = MiuixTheme.colorScheme.let {
     )
 }
 
-// 排除模式换成错误色，只读模式换成黄色
+// 排除模式换成错误色，只读模式换成黄色，不可访问模式换成深红色
 @Composable
 internal fun PathBrowserState.accentColor(): Color = when (ruleMode) {
     RealPathRuleMode.Exclude -> browserColors().error
     RealPathRuleMode.ReadOnly -> STATUS_READONLY_COLOR
+    RealPathRuleMode.Denied -> STATUS_DENIED_COLOR
     RealPathRuleMode.Allow -> browserColors().primary
 }
 
@@ -53,6 +55,7 @@ internal fun PathBrowserState.accentColor(): Color = when (ruleMode) {
 internal fun PathBrowserState.selectedRowColor(): Color = when (ruleMode) {
     RealPathRuleMode.Exclude -> browserColors().errorSelected
     RealPathRuleMode.ReadOnly -> STATUS_READONLY_COLOR.copy(alpha = READONLY_SELECTED_ALPHA)
+    RealPathRuleMode.Denied -> STATUS_DENIED_COLOR.copy(alpha = READONLY_SELECTED_ALPHA)
     RealPathRuleMode.Allow -> browserColors().selected
 }
 

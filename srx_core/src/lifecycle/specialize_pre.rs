@@ -15,8 +15,8 @@ use crate::zygisk::{abi, jni};
 
 use companion::{build_companion_request_payload, send_companion_request_payload};
 use diagnostics::{
-    install_java_hook, log_allowed_real_paths, log_excluded_real_paths, log_path_mappings,
-    should_bypass_file_monitor_ui_process,
+    install_java_hook, log_allowed_real_paths, log_denied_real_paths, log_excluded_real_paths,
+    log_path_mappings, should_bypass_file_monitor_ui_process,
 };
 use perf::{SpecializeMetrics, SpecializePerf, log_specialize_perf};
 use writer_context::{SystemWriterContext, resolve_system_writer_context};
@@ -326,15 +326,17 @@ impl RuntimeFlow {
         let allowed_real_paths = config.get_allowed_real_paths(&self.package_name, self.app_uid);
         let excluded_real_paths = config.get_excluded_real_paths(&self.package_name, self.app_uid);
         let readonly_real_paths = config.get_readonly_real_paths(&self.package_name, self.app_uid);
+        let denied_real_paths = config.get_denied_real_paths(&self.package_name, self.app_uid);
         let mut path_mappings = config.get_path_mappings(&self.package_name, self.app_uid);
         let mut is_mapping_mode_only = false;
 
         log::info!(
-            "config sum pkg={} allow={} excl={} ro={} map={}",
+            "config sum pkg={} allow={} excl={} ro={} deny={} map={}",
             self.package_name,
             allowed_real_paths.len(),
             excluded_real_paths.len(),
             readonly_real_paths.len(),
+            denied_real_paths.len(),
             path_mappings.len()
         );
 
@@ -343,6 +345,9 @@ impl RuntimeFlow {
         }
         if !excluded_real_paths.is_empty() {
             log_excluded_real_paths(&excluded_real_paths);
+        }
+        if !denied_real_paths.is_empty() {
+            log_denied_real_paths(&denied_real_paths);
         }
         if !path_mappings.is_empty() {
             log_path_mappings(&path_mappings);
@@ -378,6 +383,7 @@ impl RuntimeFlow {
                 &[],
                 &[],
                 &[],
+                &[],
             );
         } else {
             PathRouter::instance().configure(
@@ -386,6 +392,7 @@ impl RuntimeFlow {
                 &redirect_base,
                 &allowed_real_paths,
                 &excluded_real_paths,
+                &denied_real_paths,
                 &path_mappings,
             );
         }
@@ -432,6 +439,7 @@ impl RuntimeFlow {
             &allowed_real_paths,
             &excluded_real_paths,
             &readonly_real_paths,
+            &denied_real_paths,
             &path_mappings,
             is_mapping_mode_only,
         );

@@ -9,6 +9,7 @@ impl MountPlanner {
         allowed_real_paths: &[String],
         excluded_real_paths: &[String],
         readonly_real_paths: &[String],
+        denied_real_paths: &[String],
         path_mappings: &[PathMapping],
     ) -> bool {
         let resolved_target_storage =
@@ -30,13 +31,14 @@ impl MountPlanner {
         log::info!("redirect target={}", resolved_target_storage);
         log::debug!("redirect backend={}", resolved_target);
         log::info!(
-            "mount args pkg={} uid={} user={} allow={} excl={} ro={} map={}",
+            "mount args pkg={} uid={} user={} allow={} excl={} ro={} deny={} map={}",
             self.package_name,
             self.app_uid,
             self.user_id,
             allowed_real_paths.len(),
             excluded_real_paths.len(),
             readonly_real_paths.len(),
+            denied_real_paths.len(),
             path_mappings.len()
         );
 
@@ -284,6 +286,10 @@ impl MountPlanner {
         }
 
         if !self.apply_readonly_real_paths(readonly_real_paths, &storage_path) {
+            return false;
+        }
+
+        if !self.apply_denied_real_paths(denied_real_paths, &storage_path) {
             return false;
         }
 

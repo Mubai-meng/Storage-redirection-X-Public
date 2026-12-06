@@ -30,6 +30,7 @@ import androidx.compose.ui.unit.dp
 import com.storage.redirect.x.R
 import com.storage.redirect.x.ui.icon.AppIcons
 import com.storage.redirect.x.data.model.PathValidationResult
+import com.storage.redirect.x.data.model.RealPathRuleMode
 import com.storage.redirect.x.data.model.RedirectConfig
 import com.storage.redirect.x.data.model.RedirectTemplate
 import com.storage.redirect.x.data.model.StoragePathMapping
@@ -252,17 +253,30 @@ private fun TemplateEditorPage(
         onTemplateChange(currentTemplate)
     }
 
+    // 三类规则共用一个列表存储，界面按前缀分区展示；index 保持完整列表下标供删除使用
+    val allowPaths = currentTemplate.allowedRealPaths.withIndex().filter { (_, path) ->
+        when (RealPathRuleMode.of(path)) {
+            RealPathRuleMode.Allow, RealPathRuleMode.Exclude -> true
+            else -> false
+        }
+    }
+    val readonlyPaths = currentTemplate.allowedRealPaths.withIndex()
+        .filter { (_, path) -> RealPathRuleMode.of(path) == RealPathRuleMode.ReadOnly }
+    val deniedPaths = currentTemplate.allowedRealPaths.withIndex()
+        .filter { (_, path) -> RealPathRuleMode.of(path) == RealPathRuleMode.Denied }
+
     val scrollBehavior = MiuixScrollBehavior(rememberTopAppBarState())
 
     // 模板不属于某个用户，浏览当前用户的存储目录
     PageStackHost(
         stack = browseStack,
-        page = { _, onBrowserBack ->
+        page = { target, onBrowserBack ->
             PathBrowserPage(
                 browserRepository = pathBrowserRepo,
                 userId = android.os.Process.myUid() / PER_USER_UID_RANGE,
                 multiSelect = true,
                 allowExclude = true,
+                initialRuleMode = target.initialRuleMode,
                 onBack = onBrowserBack,
                 onPathSelect = {},
                 onPathsSelect = { paths ->
@@ -326,40 +340,48 @@ private fun TemplateEditorPage(
                     bottom = padding.calculateBottomPadding(),
                 ),
             ) {
-                item {
-                    RuleSectionTitle(
-                        title = stringResource(
-                            R.string.rule_config_section_count,
-                            stringResource(R.string.rule_config_allowed_paths),
-                            currentTemplate.allowedRealPaths.size,
-                        ),
-                    )
-                }
-                item {
-                    Card(modifier = Modifier.fillMaxWidth()) {
-                        if (currentTemplate.allowedRealPaths.isEmpty()) {
-                            RuleEmptyRow(stringResource(R.string.rule_config_no_paths))
-                        }
-                        currentTemplate.allowedRealPaths.forEachIndexed { index, path ->
-                            AllowedPathRow(
-                                path = path,
-                                onDelete = {
-                                    deleteTarget = TemplateDeleteTarget.Path(index)
-                                    showDeleteDialog.value = true
-                                },
-                                modifier = Modifier.testTag("template_allowed_path_item_$index"),
-                            )
-                        }
-                        CardActionRow {
-                            CardActionButton(
-                                icon = AppIcons.Add,
-                                text = stringResource(R.string.rule_config_add_path),
-                                onClick = { browseStack.push(TemplateBrowseTarget.Path) },
-                                modifier = Modifier.testTag("template_add_allowed_path"),
-                            )
-                        }
-                    }
-                }
+                rulePathSection(
+                    titleResId = R.string.rule_config_allowed_paths,
+                    count = allowPaths.size,
+                    paths = allowPaths,
+                    emptyTextResId = R.string.rule_config_no_paths,
+                    addTextResId = R.string.rule_config_add_path,
+                    addTestTag = "template_add_allowed_path",
+                    itemTagPrefix = "template_allowed_path_item",
+                    onAdd = { browseStack.push(TemplateBrowseTarget.Path) },
+                    onDelete = { index ->
+                        deleteTarget = TemplateDeleteTarget.Path(index)
+                        showDeleteDialog.value = true
+                    },
+                )
+                rulePathSection(
+                    titleResId = R.string.rule_config_readonly_paths,
+                    count = readonlyPaths.size,
+                    paths = readonlyPaths,
+                    emptyTextResId = R.string.rule_config_no_readonly_paths,
+                    addTextResId = R.string.rule_config_add_readonly_path,
+                    addTestTag = "template_add_readonly_path",
+                    itemTagPrefix = "template_readonly_path_item",
+                    onAdd = { browseStack.push(TemplateBrowseTarget.ReadOnlyPath) },
+                    onDelete = { index ->
+                        deleteTarget = TemplateDeleteTarget.Path(index)
+                        showDeleteDialog.value = true
+                    },
+                )
+                rulePathSection(
+                    titleResId = R.string.rule_config_denied_paths,
+                    count = deniedPaths.size,
+                    paths = deniedPaths,
+                    emptyTextResId = R.string.rule_config_no_denied_paths,
+                    addTextResId = R.string.rule_config_add_denied_path,
+                    addTestTag = "template_add_denied_path",
+                    itemTagPrefix = "template_denied_path_item",
+                    onAdd = { browseStack.push(TemplateBrowseTarget.DeniedPath) },
+                    onDelete = { index ->
+                        deleteTarget = TemplateDeleteTarget.Path(index)
+                        showDeleteDialog.value = true
+                    },
+                )
 
                 item {
                     RuleSectionTitle(
@@ -650,4 +672,13 @@ private const val PER_USER_UID_RANGE = 100000
 
 private enum class TemplateBrowseTarget {
     Path,
+    ReadOnlyPath,
+    DeniedPath,
 }
+
+private val TemplateBrowseTarget.initialRuleMode: RealPathRuleMode
+    get() = when (this) {
+        TemplateBrowseTarget.ReadOnlyPath -> RealPathRuleMode.ReadOnly
+        TemplateBrowseTarget.DeniedPath -> RealPathRuleMode.Denied
+        TemplateBrowseTarget.Path -> RealPathRuleMode.Allow
+    }

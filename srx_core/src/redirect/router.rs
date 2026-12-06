@@ -5,8 +5,7 @@ mod perf;
 use crate::domain::PathMapping;
 use crate::platform::{self, paths};
 use matching::{
-    generate_redirected_path, is_allowed_real_path, is_blacklisted_path, is_excluded_real_path,
-    map_path_to_target,
+    generate_redirected_path, is_blacklisted_path, map_path_to_target, matches_real_path,
 };
 use once_cell::sync::Lazy;
 use perf::{log_router_perf, should_log_step};
@@ -47,6 +46,7 @@ struct RouterState {
     redirect_target: String,
     allowed_real_paths: Vec<String>,
     excluded_real_paths: Vec<String>,
+    denied_real_paths: Vec<String>,
     path_mappings: Vec<PathMapping>,
 }
 
@@ -59,6 +59,7 @@ impl RouterState {
             redirect_target: String::new(),
             allowed_real_paths: Vec::new(),
             excluded_real_paths: Vec::new(),
+            denied_real_paths: Vec::new(),
             path_mappings: Vec::new(),
         }
     }
@@ -109,7 +110,8 @@ impl PathRouter {
         true
     }
 
-    // 配置重定向上下文：包名、允许路径、路径映射
+    // 配置重定向上下文：包名、允许/排除/不可访问路径与映射
+    #[allow(clippy::too_many_arguments)]
     pub fn configure(
         &self,
         package_name: &str,
@@ -117,6 +119,7 @@ impl PathRouter {
         redirect_target: &str,
         allowed_real_paths: &[String],
         excluded_real_paths: &[String],
+        denied_real_paths: &[String],
         path_mappings: &[PathMapping],
     ) {
         let mut state = self.state.write().unwrap_or_else(|err| err.into_inner());
@@ -126,49 +129,12 @@ impl PathRouter {
         state.redirect_target =
             paths::resolve_user_path(&paths::normalize(redirect_target), state.user_id);
 
-        state.allowed_real_paths.clear();
-        for path in allowed_real_paths {
-            let mut resolved = paths::normalize(path);
-            if paths::has_unsafe_segments(&resolved) {
-                continue;
-            }
-            resolved = paths::resolve_user_path(&resolved, state.user_id);
-            if resolved.is_empty() {
-                continue;
-            }
-            if resolved == state.storage_root {
-                continue;
-            }
-            if !paths::starts_with(&resolved, &format!("{}/", state.storage_root)) {
-                continue;
-            }
-            state.allowed_real_paths.push(resolved);
-        }
-
-        state.allowed_real_paths.sort();
-        state.allowed_real_paths.dedup();
-
-        state.excluded_real_paths.clear();
-        for path in excluded_real_paths {
-            let mut resolved = paths::normalize(path);
-            if paths::has_unsafe_segments(&resolved) {
-                continue;
-            }
-            resolved = paths::resolve_user_path(&resolved, state.user_id);
-            if resolved.is_empty() {
-                continue;
-            }
-            if resolved == state.storage_root {
-                continue;
-            }
-            if !paths::starts_with(&resolved, &format!("{}/", state.storage_root)) {
-                continue;
-            }
-            state.excluded_real_paths.push(resolved);
-        }
-
-        state.excluded_real_paths.sort();
-        state.excluded_real_paths.dedup();
+        state.allowed_real_paths =
+            normalize_router_real_paths(allowed_real_paths, state.user_id, &state.storage_root);
+        state.excluded_real_paths =
+            normalize_router_real_paths(excluded_real_paths, state.user_id, &state.storage_root);
+        state.denied_real_paths =
+            normalize_router_real_paths(denied_real_paths, state.user_id, &state.storage_root);
 
         state.path_mappings.clear();
         for mapping in path_mappings {
@@ -211,11 +177,12 @@ impl PathRouter {
             .dedup_by(|a, b| a.request_path == b.request_path);
 
         log::info!(
-            "router cfg pkg={} user={} allow={} excl={} map={}",
+            "router cfg pkg={} user={} allow={} excl={} deny={} map={}",
             state.current_package,
             state.user_id,
             state.allowed_real_paths.len(),
             state.excluded_real_paths.len(),
+            state.denied_real_paths.len(),
             state.path_mappings.len()
         );
     }
@@ -300,6 +267,28 @@ impl PathRouter {
         let allow_count = state.allowed_real_paths.len();
         let excl_count = state.excluded_real_paths.len();
 
+        // 不可访问优先于映射与允许规则，保持真实路径交给挂载层拒绝
+        if matches_real_path(&state.denied_real_paths, &resolved, &state.storage_root) {
+            self.stats.allowed.fetch_add(1, Ordering::Relaxed);
+            let decision = RedirectDecision::allow();
+            log_router_perf(
+                "denied",
+                original_path,
+                &normalized,
+                &resolved,
+                map_count,
+                allow_count,
+                excl_count,
+                normalize_ms,
+                lock_ms,
+                0,
+                0,
+                perf_started_ms,
+                &decision,
+            );
+            return decision;
+        }
+
         let map_started_ms = paths::monotonic_ms();
         if let Some(mapped) = map_path_to_target(&state.path_mappings, &resolved) {
             let map_ms = paths::monotonic_ms().saturating_sub(map_started_ms);
@@ -329,7 +318,7 @@ impl PathRouter {
         let map_ms = paths::monotonic_ms().saturating_sub(map_started_ms);
 
         let allow_started_ms = paths::monotonic_ms();
-        if is_excluded_real_path(&state.excluded_real_paths, &resolved, &state.storage_root) {
+        if matches_real_path(&state.excluded_real_paths, &resolved, &state.storage_root) {
             let redirected =
                 generate_redirected_path(&state.storage_root, &state.redirect_target, &resolved);
             let allow_ms = paths::monotonic_ms().saturating_sub(allow_started_ms);
@@ -361,7 +350,7 @@ impl PathRouter {
             }
         }
 
-        if is_allowed_real_path(&state.allowed_real_paths, &resolved, &state.storage_root) {
+        if matches_real_path(&state.allowed_real_paths, &resolved, &state.storage_root) {
             let allow_ms = paths::monotonic_ms().saturating_sub(allow_started_ms);
             self.stats.allowed.fetch_add(1, Ordering::Relaxed);
             let decision = RedirectDecision::allow();
@@ -432,6 +421,32 @@ impl PathRouter {
         );
         decision
     }
+}
+
+fn normalize_router_real_paths(
+    rules: &[String],
+    user_id: i32,
+    storage_root: &str,
+) -> Vec<String> {
+    let prefix = format!("{}/", storage_root);
+    let mut resolved_paths = Vec::new();
+    for rule in rules {
+        let mut resolved = paths::normalize(rule);
+        if paths::has_unsafe_segments(&resolved) {
+            continue;
+        }
+        resolved = paths::resolve_user_path(&resolved, user_id);
+        if resolved.is_empty()
+            || resolved == storage_root
+            || !paths::starts_with(&resolved, &prefix)
+        {
+            continue;
+        }
+        resolved_paths.push(resolved);
+    }
+    resolved_paths.sort();
+    resolved_paths.dedup();
+    resolved_paths
 }
 
 static PATH_ROUTER: Lazy<PathRouter> = Lazy::new(PathRouter::new);

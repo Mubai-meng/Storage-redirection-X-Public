@@ -22,38 +22,13 @@ pub(super) fn is_blacklisted_path(path: &str) -> bool {
         .any(|prefix| paths::starts_with(path, prefix))
 }
 
-pub(super) fn is_excluded_real_path(
-    excluded_paths: &[String],
-    path: &str,
-    storage_root: &str,
-) -> bool {
+// 允许、排除与不可访问规则共用同一套前缀匹配语义
+pub(super) fn matches_real_path(rules: &[String], path: &str, storage_root: &str) -> bool {
     if storage_root.is_empty() {
         return false;
     }
 
-    for excluded in excluded_paths {
-        if paths::matches(excluded, path, true) {
-            return true;
-        }
-    }
-    false
-}
-
-pub(super) fn is_allowed_real_path(
-    allowed_paths: &[String],
-    path: &str,
-    storage_root: &str,
-) -> bool {
-    if storage_root.is_empty() {
-        return false;
-    }
-
-    for allowed in allowed_paths {
-        if paths::matches(allowed, path, true) {
-            return true;
-        }
-    }
-    false
+    rules.iter().any(|rule| paths::matches(rule, path, true))
 }
 
 pub(super) fn map_path_to_target(mappings: &[PathMapping], path: &str) -> Option<String> {

@@ -41,6 +41,7 @@ import androidx.compose.ui.unit.sp
 import com.storage.redirect.x.R
 import com.storage.redirect.x.ui.icon.AppIcons
 import com.storage.redirect.x.data.model.PathValidationResult
+import com.storage.redirect.x.data.model.RealPathRuleMode
 import com.storage.redirect.x.data.model.RedirectConfig
 import com.storage.redirect.x.data.model.RedirectTemplate
 import com.storage.redirect.x.data.model.StoragePathMapping
@@ -239,6 +240,17 @@ fun RuleConfigPage(
 
     val appConfig = config.getAppConfig(packageName)
     val allowedPaths = appConfig?.allowedRealPaths ?: emptyList()
+    // 三类规则共用一个列表存储，界面按前缀分区展示；index 保持完整列表下标供删除使用
+    val allowPaths = allowedPaths.withIndex().filter { (_, path) ->
+        when (RealPathRuleMode.of(path)) {
+            RealPathRuleMode.Allow, RealPathRuleMode.Exclude -> true
+            else -> false
+        }
+    }
+    val readonlyPaths = allowedPaths.withIndex()
+        .filter { (_, path) -> RealPathRuleMode.of(path) == RealPathRuleMode.ReadOnly }
+    val deniedPaths = allowedPaths.withIndex()
+        .filter { (_, path) -> RealPathRuleMode.of(path) == RealPathRuleMode.Denied }
     val pathMappings = appConfig?.pathMappings ?: emptyList()
     val isRedirected = config.redirectApps.contains(packageName)
 
@@ -277,8 +289,9 @@ fun RuleConfigPage(
                 browserRepository = pathBrowserRepo,
                 userId = userId,
                 packageName = if (target == BrowseTarget.MappingCurrentPath) packageName else null,
-                multiSelect = target == BrowseTarget.Path,
-                allowExclude = target == BrowseTarget.Path,
+                multiSelect = target.isPathRule,
+                allowExclude = target.isPathRule,
+                initialRuleMode = target.initialRuleMode,
                 onBack = onBrowserBack,
                 // 允许路径只走多选，单选结果只来自映射路径
                 onPathSelect = { selected ->
@@ -420,40 +433,50 @@ fun RuleConfigPage(
                         )
                     }
 
-                    // 允许访问路径：添加入口固定在卡片底部
-                    item {
-                        RuleSectionTitle(
-                            title = stringResource(
-                                R.string.rule_config_section_count,
-                                stringResource(R.string.rule_config_allowed_paths),
-                                allowedPaths.size,
-                            ),
-                        )
-                    }
-                    item {
-                        Card(modifier = Modifier.fillMaxWidth()) {
-                            if (allowedPaths.isEmpty()) {
-                                RuleEmptyRow(stringResource(R.string.rule_config_no_paths))
-                            }
-                            allowedPaths.forEachIndexed { index, path ->
-                                AllowedPathRow(
-                                    path = path,
-                                    onDelete = {
-                                        deleteTarget = DeleteTarget.Path(index)
-                                        showDeleteDialog.value = true
-                                    },
-                                )
-                            }
-                            CardActionRow {
-                                CardActionButton(
-                                    icon = AppIcons.Add,
-                                    text = stringResource(R.string.rule_config_add_path),
-                                    onClick = { browseStack.push(BrowseTarget.Path) },
-                                    modifier = Modifier.testTag("rule_config_add_path"),
-                                )
-                            }
-                        }
-                    }
+                    // 允许访问路径：排除规则与被排除的真实目录在这里管理
+                    rulePathSection(
+                        titleResId = R.string.rule_config_allowed_paths,
+                        count = allowPaths.size,
+                        paths = allowPaths,
+                        emptyTextResId = R.string.rule_config_no_paths,
+                        addTextResId = R.string.rule_config_add_path,
+                        addTestTag = "rule_config_add_path",
+                        onAdd = { browseStack.push(BrowseTarget.Path) },
+                        onDelete = { index ->
+                            deleteTarget = DeleteTarget.Path(index)
+                            showDeleteDialog.value = true
+                        },
+                    )
+
+                    // 只读路径：恢复真实内容并在挂载层限制为只读
+                    rulePathSection(
+                        titleResId = R.string.rule_config_readonly_paths,
+                        count = readonlyPaths.size,
+                        paths = readonlyPaths,
+                        emptyTextResId = R.string.rule_config_no_readonly_paths,
+                        addTextResId = R.string.rule_config_add_readonly_path,
+                        addTestTag = "rule_config_add_readonly_path",
+                        onAdd = { browseStack.push(BrowseTarget.ReadOnlyPath) },
+                        onDelete = { index ->
+                            deleteTarget = DeleteTarget.Path(index)
+                            showDeleteDialog.value = true
+                        },
+                    )
+
+                    // 不可访问路径：应用读写与 MediaStore 查询都不可见
+                    rulePathSection(
+                        titleResId = R.string.rule_config_denied_paths,
+                        count = deniedPaths.size,
+                        paths = deniedPaths,
+                        emptyTextResId = R.string.rule_config_no_denied_paths,
+                        addTextResId = R.string.rule_config_add_denied_path,
+                        addTestTag = "rule_config_add_denied_path",
+                        onAdd = { browseStack.push(BrowseTarget.DeniedPath) },
+                        onDelete = { index ->
+                            deleteTarget = DeleteTarget.Path(index)
+                            showDeleteDialog.value = true
+                        },
+                    )
 
                     // 路径映射
                     item {
@@ -803,9 +826,24 @@ private fun SharedUidCard(sharedPackages: List<String>) {
 
 private enum class BrowseTarget {
     Path,
+    ReadOnlyPath,
+    DeniedPath,
     MappingTargetPath,
     MappingCurrentPath,
 }
+
+private val BrowseTarget.isPathRule: Boolean
+    get() = this == BrowseTarget.Path ||
+        this == BrowseTarget.ReadOnlyPath ||
+        this == BrowseTarget.DeniedPath
+
+private val BrowseTarget.initialRuleMode: RealPathRuleMode
+    get() = when (this) {
+        BrowseTarget.ReadOnlyPath -> RealPathRuleMode.ReadOnly
+        BrowseTarget.DeniedPath -> RealPathRuleMode.Denied
+        else -> RealPathRuleMode.Allow
+    }
+
 
 // 弹窗按钮行
 @Composable

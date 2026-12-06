@@ -14,6 +14,8 @@ pub enum CallerRealPathMatch {
     Excluded,
     // 只读目录：代写的写入落沙盒，读取仍走真实路径
     ReadOnly,
+    // 不可访问目录：保持真实路径，由挂载层的空目录拒绝访问
+    Denied,
     Allowed,
 }
 
@@ -84,6 +86,9 @@ pub fn classify_path_by_caller_real_paths(
             refresh_caller_real_paths_cache(&mut cache, caller_package, caller_uid);
         }
 
+        if matches_any_real_path(&cache.denied_real_paths, resolved_path) {
+            return CallerRealPathMatch::Denied;
+        }
         if matches_any_real_path(&cache.excluded_real_paths, resolved_path) {
             return CallerRealPathMatch::Excluded;
         }
@@ -413,6 +418,7 @@ fn refresh_caller_real_paths_cache(
     cache.allowed_real_paths.clear();
     cache.excluded_real_paths.clear();
     cache.readonly_real_paths.clear();
+    cache.denied_real_paths.clear();
 
     if caller_package.is_empty() || caller_uid < ANDROID_APP_UID_START {
         return;
@@ -422,6 +428,7 @@ fn refresh_caller_real_paths_cache(
     cache.allowed_real_paths = config.get_allowed_real_paths(caller_package, caller_uid);
     cache.excluded_real_paths = config.get_excluded_real_paths(caller_package, caller_uid);
     cache.readonly_real_paths = config.get_readonly_real_paths(caller_package, caller_uid);
+    cache.denied_real_paths = config.get_denied_real_paths(caller_package, caller_uid);
 }
 
 // 热路径仅保留稀疏样本，避免系统代写查询刷满 running.log
@@ -450,6 +457,7 @@ struct CallerAllowedCache {
     allowed_real_paths: Vec<String>,
     excluded_real_paths: Vec<String>,
     readonly_real_paths: Vec<String>,
+    denied_real_paths: Vec<String>,
 }
 
 thread_local! {
@@ -472,6 +480,7 @@ thread_local! {
         allowed_real_paths: Vec::new(),
         excluded_real_paths: Vec::new(),
         readonly_real_paths: Vec::new(),
+        denied_real_paths: Vec::new(),
     }) };
 }
 

@@ -385,6 +385,7 @@ fn handle_child_process(request: &CompanionMountRequest, sock: c_int) -> bool {
             &request.allowed_real_paths,
             &request.excluded_real_paths,
             &request.readonly_real_paths,
+            &request.denied_real_paths,
             &request.path_mappings,
         )
     };

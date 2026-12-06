@@ -91,6 +91,10 @@ impl SettingsHub {
         self.enabled_user_paths(package_name, app_uid, |user| &user.readonly_real_paths)
     }
 
+    pub fn get_denied_real_paths(&self, package_name: &str, app_uid: i32) -> Vec<String> {
+        self.enabled_user_paths(package_name, app_uid, |user| &user.denied_real_paths)
+    }
+
     fn enabled_user_paths(
         &self,
         package_name: &str,

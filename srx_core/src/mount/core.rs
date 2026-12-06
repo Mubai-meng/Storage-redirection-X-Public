@@ -319,6 +319,41 @@ impl MountPlanner {
         Ok(())
     }
 
+    // 空只读 tmpfs 覆盖目标：目录本身可 stat，但遍历、读取与写入都返回拒绝
+    pub(super) fn mount_deny_tmpfs(&self, target: &str) -> Result<(), i32> {
+        let Ok(c_target) = CString::new(target) else {
+            return Err(libc::EILSEQ);
+        };
+        let Ok(c_type) = CString::new("tmpfs") else {
+            return Err(libc::EINVAL);
+        };
+        let Ok(c_options) = CString::new("mode=000,size=0") else {
+            return Err(libc::EINVAL);
+        };
+        let flags = (libc::MS_RDONLY | libc::MS_NOSUID | libc::MS_NODEV | libc::MS_NOEXEC)
+            as libc::c_ulong;
+        let ret = unsafe {
+            mount(
+                c_type.as_ptr(),
+                c_target.as_ptr(),
+                c_type.as_ptr(),
+                flags,
+                c_options.as_ptr() as *const libc::c_void,
+            )
+        };
+        if ret != 0 {
+            let errno = last_errno();
+            log::warn!(
+                "deny tmpfs mount failed target={} errno={} {}",
+                target,
+                errno,
+                errno_text()
+            );
+            return Err(errno);
+        }
+        Ok(())
+    }
+
     pub(super) fn detach_mount(&self, target: &str) -> bool {
         let Ok(c_target) = CString::new(target) else {
             return false;

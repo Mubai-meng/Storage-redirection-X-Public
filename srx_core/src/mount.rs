@@ -2,6 +2,7 @@ use crate::platform::{self, paths};
 mod alias;
 mod apply;
 mod core;
+mod denied;
 mod exclusions;
 mod map;
 mod readonly;

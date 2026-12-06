@@ -346,6 +346,20 @@ impl<'a> WriterFlow<'a> {
             &self.effective_caller_package,
             self.effective_caller_uid,
         ) {
+            // 不可访问目录不重定向，保持真实路径交给挂载层拒绝
+            writer::CallerRealPathMatch::Denied => {
+                log::debug!(
+                    "writer: deny hit caller={} uid={} path={}",
+                    self.effective_caller_package,
+                    self.effective_caller_uid,
+                    self.resolved_path
+                );
+                let decision = RedirectDecision {
+                    action: RedirectAction::Allow,
+                    new_path: String::new(),
+                };
+                return Some(self.finish("denied", decision, true));
+            }
             // 两者的写入都交给后续沙盒回退；代写读取不走重定向，查询改写另行保留只读目录的真实条目
             rule @ (writer::CallerRealPathMatch::Excluded
             | writer::CallerRealPathMatch::ReadOnly) => {

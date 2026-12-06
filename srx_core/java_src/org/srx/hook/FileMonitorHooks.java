@@ -194,7 +194,7 @@ public final class FileMonitorHooks extends Hooker {
     }
     if (kind.equals("scan_file"))
       return scanFile(args);
-    // 只读保护的 delete 与 open 需在通用 media_ 分支之前分发
+    // 只读与不可访问保护的 delete 与 open 需在通用 media_ 分支之前分发
     if (kind.equals("media_delete"))
       return guardedDelete(args);
     if (kind.equals("media_open"))
@@ -333,15 +333,27 @@ public final class FileMonitorHooks extends Hooker {
     return true;
   }
 
-  // 改名、移动或移入回收站（改名为 .trashed- 前缀）都会改写只读目录中的真实文件
-  private boolean isReadOnlyMove(Object[] args, int uid) {
+  // 不可访问目录及其条目在代写侧完全不开放，连只读打开也拒绝
+  private boolean isDenied(String path, int uid) {
+    if (!Hooker.isDeniedPath(path, uid))
+      return false;
+    emit(uid, path, kind, 13);
+    return true;
+  }
+
+  private boolean isBlocked(String path, int uid) {
+    return isReadOnly(path, uid) || isDenied(path, uid);
+  }
+
+  // 改名、移动或移入回收站（改名为 .trashed- 前缀）都会改写只读或不可访问目录中的真实文件
+  private boolean isBlockedMove(Object[] args, int uid) {
     ContentValues values = (ContentValues) args[2];
     if (values == null
         || !(values.containsKey("_data") || values.containsKey("relative_path")
             || values.containsKey("_display_name") || values.containsKey("is_trashed")))
       return false;
     for (String path : paths((Uri) args[1], args, 3)) {
-      if (isReadOnly(path, uid))
+      if (isBlocked(path, uid))
         return true;
     }
     return false;
@@ -355,7 +367,7 @@ public final class FileMonitorHooks extends Hooker {
     INSIDE_PROVIDER.set(true);
     try {
       for (String path : paths((Uri) args[1], args, 2)) {
-        if (isReadOnly(path, uid))
+        if (isBlocked(path, uid))
           return 0;
       }
       return callBackup(args);
@@ -364,14 +376,16 @@ public final class FileMonitorHooks extends Hooker {
     }
   }
 
-  // 只读目录中的已有文件仅允许只读打开，拒绝方式与系统无权访问时一致
+  // 只读目录中的已有文件仅允许只读打开，不可访问目录连只读打开也拒绝
   private Object guardedOpen(Object[] args) throws Throwable {
     int uid = Binder.getCallingUid();
     String mode = (String) args[2];
-    if (uid == android.os.Process.myUid() || mode == null || mode.indexOf('w') < 0)
+    if (uid == android.os.Process.myUid() || mode == null)
       return callBackup(args);
     for (String path : paths((Uri) args[1], null, 0)) {
-      if (isReadOnly(path, uid))
+      if (isDenied(path, uid))
+        throw new java.io.FileNotFoundException("denied: " + path);
+      if (mode.indexOf('w') >= 0 && isReadOnly(path, uid))
         throw new java.io.FileNotFoundException("read-only: " + path);
     }
     return callBackup(args);
@@ -385,7 +399,7 @@ public final class FileMonitorHooks extends Hooker {
     if (uid == android.os.Process.myUid() || INSIDE_PROVIDER.get())
       return callBackup(args);
     // 插入只读目录无需拦截：代写的文件与父目录由原生 Hook 落到调用方沙盒
-    if (isForeignMedia && kind.equals("media_update") && isReadOnlyMove(args, uid))
+    if (isForeignMedia && kind.equals("media_update") && isBlockedMove(args, uid))
       return 0;
     if (!isEnabled)
       return callBackup(args);

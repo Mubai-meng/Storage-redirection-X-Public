@@ -20,6 +20,7 @@ internal class PathBrowserState(
     val packageName: String?,
     val multiSelect: Boolean,
     val allowExclude: Boolean,
+    initialRuleMode: RealPathRuleMode = RealPathRuleMode.Allow,
 ) {
     var currentPath by mutableStateOf("")
         private set
@@ -34,7 +35,7 @@ internal class PathBrowserState(
         private set
     var showHidden by mutableStateOf(true)
     var isDescending by mutableStateOf(false)
-    var ruleMode by mutableStateOf(RealPathRuleMode.Allow)
+    var ruleMode by mutableStateOf(initialRuleMode)
     var reloadKey by mutableIntStateOf(0)
     var isSearchActive by mutableStateOf(false)
     var isPathPanelExpanded by mutableStateOf(false)

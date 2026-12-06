@@ -4,7 +4,8 @@ package com.storage.redirect.x.data.model
 enum class RealPathRuleMode(val prefix: String) {
     Allow(""),
     Exclude("!"),
-    ReadOnly("^");
+    ReadOnly("^"),
+    Denied("$");
 
     fun next(): RealPathRuleMode = entries[(ordinal + 1) % entries.size]
 
@@ -154,12 +155,15 @@ data class RedirectConfig(
                 // 按深度加入，最后一个匹配的就是最近的祖先；通配符规则无法静态判断，原样保留
                 val ancestorMode = keptRules.lastOrNull { isPathCoveredBy(path, it.first) }?.second
                 val isEffective = containsWildcard(path) || when (mode) {
-                    // 祖先已恢复则重复，祖先为只读则一起只读，祖先被排除则被遮住
+                    // 祖先已恢复则重复，祖先为只读则一起只读，祖先被排除或不可访问则被遮住
                     RealPathRuleMode.Allow -> ancestorMode == null
                     // 排除只作用于已恢复的真实目录
                     RealPathRuleMode.Exclude ->
                         ancestorMode == RealPathRuleMode.Allow || ancestorMode == RealPathRuleMode.ReadOnly
-                    RealPathRuleMode.ReadOnly -> ancestorMode != RealPathRuleMode.ReadOnly
+                    RealPathRuleMode.ReadOnly ->
+                        ancestorMode != RealPathRuleMode.ReadOnly && ancestorMode != RealPathRuleMode.Denied
+                    // 不可访问覆盖祖先规则，祖先也不可访问时子规则重复
+                    RealPathRuleMode.Denied -> ancestorMode != RealPathRuleMode.Denied
                 }
                 if (isEffective) keptRules += path to mode
             }
@@ -192,7 +196,7 @@ data class RedirectConfig(
             return normalizeRelativePath(value, privateOwner)
         }
 
-        // 校验真实路径规则：允许 ! 与 ^ 前缀
+        // 校验真实路径规则：允许 !、^ 与 $ 前缀
         fun validateAllowedPath(raw: String): PathValidationResult {
             val rawValue = raw.trim()
             if (rawValue.isEmpty()) {

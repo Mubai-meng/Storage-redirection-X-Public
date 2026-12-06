@@ -151,8 +151,12 @@
     <string name="rule_config_redirect_enabled">已启用重定向</string>
     <string name="rule_config_redirect_disabled">未启用重定向</string>
     <string name="rule_config_allowed_paths">允许访问路径</string>
+    <string name="rule_config_readonly_paths">只读路径</string>
+    <string name="rule_config_denied_paths">不可访问路径</string>
     <string name="rule_config_path_mappings">路径映射</string>
     <string name="rule_config_add_path">添加路径</string>
+    <string name="rule_config_add_readonly_path">添加只读路径</string>
+    <string name="rule_config_add_denied_path">添加不可访问路径</string>
     <string name="rule_config_delete_path">删除路径</string>
     <string name="rule_config_delete_confirm">确定要删除这条路径吗？</string>
     <string name="rule_config_add_mapping">添加映射</string>
@@ -162,11 +166,14 @@
     <string name="rule_config_mapping_final_path">最终路径</string>
     <string name="rule_config_mapping_hint">应用访问请求路径时，实际读写的是最终路径。</string>
     <string name="rule_config_no_paths">未配置允许路径</string>
+    <string name="rule_config_no_readonly_paths">未配置只读路径</string>
+    <string name="rule_config_no_denied_paths">未配置不可访问路径</string>
     <string name="rule_config_no_mappings">未配置映射</string>
     <string name="rule_config_restart_hint">修改后将自动停止目标应用以使配置生效</string>
     <string name="rule_config_section_count">%1$s · %2$d</string>
     <string name="rule_config_tag_excluded">排除</string>
     <string name="rule_config_tag_readonly">只读</string>
+    <string name="rule_config_tag_denied">不可访问</string>
     <string name="rule_config_shared_uid_title">共享 UID</string>
     <string name="rule_config_shared_uid_hint">此应用与以下应用共享 UID，开关或配置任一应用将同步影响所有关联应用：</string>
     <string name="rule_config_save_failed">保存失败</string>
@@ -176,7 +183,7 @@
     <string name="rule_config_error_traversal">路径不能包含 ..</string>
     <string name="rule_config_error_same_paths">当前路径和目标路径不能相同</string>
     <string name="rule_config_error_android_prefix">路径不能位于 Android/data 下；映射的当前路径可使用本应用数据目录中除 sdcard 外的子目录</string>
-    <string name="rule_config_error_android_always_allowed">Android 目录始终允许访问，只能对 Android/media 下的路径设置排除或只读</string>
+    <string name="rule_config_error_android_always_allowed">Android 目录始终允许访问，只能对 Android/media 下的路径设置排除、只读或不可访问</string>
     <string name="rule_config_error_wildcard">路径不支持 * 或 ? 通配符</string>
     <string name="rule_config_error_mapping_exclusion">映射路径不支持 ! 或 ^ 规则前缀</string>
     <string name="rule_config_browse">浏览</string>
@@ -316,6 +323,7 @@
     <string name="browser_allow_access">允许访问</string>
     <string name="browser_exclude_directory">排除目录</string>
     <string name="browser_readonly_directory">只读目录</string>
+    <string name="browser_denied_directory">不可访问目录</string>
     <string name="browser_show_hidden">显示隐藏目录</string>
     <string name="browser_go_to_root">回到%1$s</string>
     <plurals name="browser_search_result_count">
@@ -324,6 +332,7 @@
     <string name="browser_confirm_add">添加</string>
     <string name="browser_confirm_exclude">排除</string>
     <string name="browser_confirm_readonly">只读</string>
+    <string name="browser_confirm_denied">不可访问</string>
     <string name="browser_path_collapse">收起</string>
     <plurals name="browser_path_more_levels">
         <item quantity="other">还有 %1$d 级</item>

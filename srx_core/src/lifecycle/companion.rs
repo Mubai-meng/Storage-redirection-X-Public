@@ -108,6 +108,9 @@ fn log_mount_request(request: &CompanionMountRequest) {
     for path in &request.readonly_real_paths {
         log::info!("req readonly={}", path);
     }
+    for path in &request.denied_real_paths {
+        log::info!("req denied={}", path);
+    }
     if !request.path_mappings.is_empty() {
         for mapping in &request.path_mappings {
             log::info!("req map {} -> {}", mapping.request_path, mapping.final_path);

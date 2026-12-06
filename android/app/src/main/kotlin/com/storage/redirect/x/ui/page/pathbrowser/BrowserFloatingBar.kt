@@ -63,6 +63,7 @@ private fun MultiSelectActions(state: PathBrowserState, onConfirm: () -> Unit) {
             RealPathRuleMode.Allow -> R.string.browser_allow_access
             RealPathRuleMode.Exclude -> R.string.browser_exclude_directory
             RealPathRuleMode.ReadOnly -> R.string.browser_readonly_directory
+            RealPathRuleMode.Denied -> R.string.browser_denied_directory
         }
         val isAllowMode = state.ruleMode == RealPathRuleMode.Allow
         BarChip(
@@ -80,6 +81,7 @@ private fun MultiSelectActions(state: PathBrowserState, onConfirm: () -> Unit) {
                 RealPathRuleMode.Allow -> R.string.browser_confirm_add
                 RealPathRuleMode.Exclude -> R.string.browser_confirm_exclude
                 RealPathRuleMode.ReadOnly -> R.string.browser_confirm_readonly
+                RealPathRuleMode.Denied -> R.string.browser_confirm_denied
             },
         ),
         onClick = onConfirm,

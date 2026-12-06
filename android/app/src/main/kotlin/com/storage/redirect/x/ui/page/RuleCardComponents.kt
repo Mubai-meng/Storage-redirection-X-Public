@@ -12,12 +12,14 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
@@ -29,9 +31,11 @@ import com.storage.redirect.x.R
 import com.storage.redirect.x.data.model.PathValidationResult
 import com.storage.redirect.x.data.model.RealPathRuleMode
 import com.storage.redirect.x.ui.component.PAGE_GROUP_GAP
+import com.storage.redirect.x.ui.component.STATUS_DENIED_COLOR
 import com.storage.redirect.x.ui.component.STATUS_READONLY_COLOR
 import com.storage.redirect.x.ui.component.StatusTag
 import com.storage.redirect.x.ui.icon.AppIcons
+import top.yukonga.miuix.kmp.basic.Card
 import top.yukonga.miuix.kmp.basic.HorizontalDivider
 import top.yukonga.miuix.kmp.basic.Icon
 import com.storage.redirect.x.ui.component.SrxIconButton as IconButton
@@ -53,7 +57,7 @@ internal fun RuleSectionTitle(title: String) {
     )
 }
 
-// 排除与只读规则去掉前缀，分别改用红色与黄色标签标出
+// 排除、只读与不可访问规则去掉前缀，分别用红色、黄色与深红色标签标出
 @Composable
 internal fun AllowedPathRow(path: String, onDelete: () -> Unit, modifier: Modifier = Modifier) {
     val mode = RealPathRuleMode.of(path)
@@ -76,6 +80,11 @@ internal fun AllowedPathRow(path: String, onDelete: () -> Unit, modifier: Modifi
                 RealPathRuleMode.ReadOnly -> StatusTag(
                     label = stringResource(R.string.rule_config_tag_readonly),
                     color = STATUS_READONLY_COLOR,
+                    modifier = Modifier.padding(start = 6.dp),
+                )
+                RealPathRuleMode.Denied -> StatusTag(
+                    label = stringResource(R.string.rule_config_tag_denied),
+                    color = STATUS_DENIED_COLOR,
                     modifier = Modifier.padding(start = 6.dp),
                 )
                 RealPathRuleMode.Allow -> Unit
@@ -190,6 +199,52 @@ internal fun RowScope.CardActionButton(
             fontSize = 15.sp,
             fontWeight = FontWeight.Medium,
         )
+    }
+}
+
+// 规则分区：标题 + 卡片 + 固定底部添加入口，三类真实路径规则共用
+internal fun LazyListScope.rulePathSection(
+    titleResId: Int,
+    count: Int,
+    paths: List<IndexedValue<String>>,
+    emptyTextResId: Int,
+    addTextResId: Int,
+    addTestTag: String,
+    itemTagPrefix: String? = null,
+    onAdd: () -> Unit,
+    onDelete: (Int) -> Unit,
+) {
+    item {
+        RuleSectionTitle(
+            title = stringResource(
+                R.string.rule_config_section_count,
+                stringResource(titleResId),
+                count,
+            ),
+        )
+    }
+    item {
+        Card(modifier = Modifier.fillMaxWidth()) {
+            if (paths.isEmpty()) {
+                RuleEmptyRow(stringResource(emptyTextResId))
+            }
+            paths.forEach { (index, path) ->
+                AllowedPathRow(
+                    path = path,
+                    onDelete = { onDelete(index) },
+                    modifier = if (itemTagPrefix == null) Modifier
+                    else Modifier.testTag("${itemTagPrefix}_$index"),
+                )
+            }
+            CardActionRow {
+                CardActionButton(
+                    icon = AppIcons.Add,
+                    text = stringResource(addTextResId),
+                    onClick = onAdd,
+                    modifier = Modifier.testTag(addTestTag),
+                )
+            }
+        }
     }
 }
 

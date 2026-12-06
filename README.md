@@ -38,7 +38,7 @@ Android Zygisk module + Kotlin Compose manager app for storage redirection.
 
 - Redirects app shared-storage operations through Zygisk hooks and mount namespace rules.
 - Supports separate rules for each Android user (`users.{userId}`) on multi-user devices.
-- Supports per-app real-path rules (`allowed_real_paths`) and path rewrite rules (`path_mappings`).
+- Supports per-app real-path rules (`allowed_real_paths`) with read-only (`^`) and inaccessible (`$`) prefixes, and path rewrite rules (`path_mappings`).
 - Supports shared UID synchronization in the manager app so related packages keep consistent rules.
 - Provides runtime logs, file monitor logs, templates, backup/restore, update checks, and UI settings.
 - Provides optional FuseFixer for MediaProvider FUSE path compatibility.
@@ -97,10 +97,12 @@ Then exception rules are applied on top of that default behavior:
 
 | Priority | Rule | Behavior |
 | --- | --- | --- |
-| 1 | `path_mappings` | Longest matching `request_path` prefix rewrites to `final_path`. |
-| 2 | `allowed_real_paths` exclusions | Rules prefixed with `!` are treated as not allowed and go back to fallback redirect. |
-| 3 | `allowed_real_paths` | Matched path is restored to the same real path instead of the default redirect path. |
-| 4 | Fallback redirect | Other storage paths are moved under the default redirect base. |
+| 1 | `allowed_real_paths` with `$` | Matched paths are inaccessible: reads and writes fail, and MediaStore rows are hidden. |
+| 2 | `path_mappings` | Longest matching `request_path` prefix rewrites to `final_path`. |
+| 3 | `allowed_real_paths` exclusions | Rules prefixed with `!` are treated as not allowed and go back to fallback redirect. |
+| 4 | `allowed_real_paths` | Matched path is restored to the same real path instead of the default redirect path. |
+| 5 | `allowed_real_paths` with `^` | Matched path is restored to the real path and mounted read-only; writes fail with `EROFS`. |
+| 6 | Fallback redirect | Other storage paths are moved under the default redirect base. |
 
 How user-input relative paths are resolved:
 
@@ -136,6 +138,18 @@ If an exclusion rule matches:
 - Exclusion path: `!Download/Private`
 - Input: `/storage/emulated/0/Download/Private/a.txt`
 - Output: `/storage/emulated/0/Android/data/com.example/sdcard/Download/Private/a.txt`
+
+If a read-only rule matches:
+
+- Read-only path: `^Documents/MyApp`
+- Input: `/storage/emulated/0/Documents/MyApp/a.txt`
+- Output: unchanged; reads see real content, writes fail with `EROFS`.
+
+If an inaccessible rule matches:
+
+- Inaccessible path: `$Download/Private`
+- Input: `/storage/emulated/0/Download/Private/a.txt`
+- The path is covered by an empty read-only mount: opening, listing, and writing fail, while `stat` still reports the directory itself.
 
 ### When `allowed_real_paths` and `path_mappings` Are Both Set
 
@@ -215,7 +229,9 @@ Config directory on device:
 - Do not configure Android private storage such as `Android/data`, `Android/media`, or `Android/obb`; the manager rejects `Android/data`.
 - `allowed_real_paths` supports `*` and `?` wildcards.
 - `allowed_real_paths` supports `!` exclusion prefix, for example `!Download/Private`.
-- `path_mappings` only accepts plain relative paths; `!`, `*`, and `?` are not supported there.
+- `allowed_real_paths` supports `^` read-only prefix, for example `^Documents/MyApp`.
+- `allowed_real_paths` supports `$` inaccessible prefix, for example `$Download/Private`; it takes precedence over mappings, exclusions, and allowed rules.
+- `path_mappings` only accepts plain relative paths; `!`, `^`, `$`, `*`, and `?` are not supported there.
 - `request_path` and `final_path` cannot be identical.
 
 ### Apply Manual Changes

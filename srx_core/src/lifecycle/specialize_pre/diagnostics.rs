@@ -44,6 +44,12 @@ pub(super) fn log_excluded_real_paths(paths: &[String]) {
     }
 }
 
+pub(super) fn log_denied_real_paths(paths: &[String]) {
+    for path in paths {
+        log::info!("cfg denied={}", path);
+    }
+}
+
 pub(super) fn log_path_mappings(mappings: &[PathMapping]) {
     for mapping in mappings {
         log::info!("cfg map {} -> {}", mapping.request_path, mapping.final_path);

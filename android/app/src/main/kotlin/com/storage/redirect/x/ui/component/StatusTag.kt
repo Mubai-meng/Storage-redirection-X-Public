@@ -15,6 +15,7 @@ import top.yukonga.miuix.kmp.basic.Text
 val STATUS_SUCCESS_COLOR = Color(0xFF1FAF54)
 val STATUS_WARNING_COLOR = Color(0xFFF08A00)
 val STATUS_READONLY_COLOR = Color(0xFFE0A800)
+val STATUS_DENIED_COLOR = Color(0xFFB3261E)
 
 private const val STATUS_TAG_BACKGROUND_ALPHA = 0.12f
 private val STATUS_TAG_CORNER_RADIUS = 6.dp

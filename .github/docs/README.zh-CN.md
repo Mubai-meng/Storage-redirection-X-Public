@@ -38,7 +38,7 @@ Android Zygisk 模块 + Kotlin Compose 管理应用，用于存储重定向。
 
 - 通过 Zygisk Hook 和挂载命名空间规则拦截应用共享存储访问并执行重定向。
 - 支持多用户分别配置，每个用户都有独立规则，对应 `users.{userId}`。
-- 支持每个应用配置真实路径规则 `allowed_real_paths` 和路径改写规则 `path_mappings`。
+- 支持每个应用配置真实路径规则 `allowed_real_paths`（含 `^` 只读与 `$` 不可访问前缀）和路径改写规则 `path_mappings`。
 - 管理应用支持共享 UID 同步，关联包可以保持一致规则。
 - 提供运行日志、文件监视日志、模板、备份还原、更新检查和界面设置。
 - 提供可选 FuseFixer，用于提升 MediaProvider FUSE 路径兼容性。
@@ -97,10 +97,12 @@ Android Zygisk 模块 + Kotlin Compose 管理应用，用于存储重定向。
 
 | 优先级 | 规则 | 行为 |
 | --- | --- | --- |
-| 1 | `path_mappings` | 按 `request_path` 最长前缀匹配，改写到 `final_path`。 |
-| 2 | `allowed_real_paths` 排除规则 | 以 `!` 开头的规则视为不允许，重新走默认重定向。 |
-| 3 | `allowed_real_paths` | 命中后恢复同路径真实目录，不走默认重定向目录。 |
-| 4 | 默认重定向 | 其余存储路径移动到默认重定向根目录下。 |
+| 1 | `allowed_real_paths` 中的 `$` 规则 | 命中路径不可访问：读写均失败，MediaStore 查询结果也会隐藏这些条目。 |
+| 2 | `path_mappings` | 按 `request_path` 最长前缀匹配，改写到 `final_path`。 |
+| 3 | `allowed_real_paths` 排除规则 | 以 `!` 开头的规则视为不允许，重新走默认重定向。 |
+| 4 | `allowed_real_paths` | 命中后恢复同路径真实目录，不走默认重定向目录。 |
+| 5 | `allowed_real_paths` 中的 `^` 规则 | 命中后恢复真实目录并挂载为只读，写入返回 `EROFS`。 |
+| 6 | 默认重定向 | 其余存储路径移动到默认重定向根目录下。 |
 
 用户输入的相对路径会先拼接到当前用户目录:
 
@@ -136,6 +138,18 @@ Android Zygisk 模块 + Kotlin Compose 管理应用，用于存储重定向。
 - 排除路径: `!Download/Private`
 - 输入路径: `/storage/emulated/0/Download/Private/a.txt`
 - 输出路径: `/storage/emulated/0/Android/data/com.example/sdcard/Download/Private/a.txt`
+
+若命中只读规则:
+
+- 只读路径: `^Documents/MyApp`
+- 输入路径: `/storage/emulated/0/Documents/MyApp/a.txt`
+- 输出路径: 保持不变；读取看到真实内容，写入返回 `EROFS`。
+
+若命中不可访问规则:
+
+- 不可访问路径: `$Download/Private`
+- 输入路径: `/storage/emulated/0/Download/Private/a.txt`
+- 该路径被空只读挂载覆盖：打开、枚举与写入均失败，`stat` 仍可看到目录本身。
 
 ### `allowed_real_paths` 和 `path_mappings` 同时配置时
 
@@ -215,7 +229,9 @@ Android Zygisk 模块 + Kotlin Compose 管理应用，用于存储重定向。
 - 不要配置 `Android/data`、`Android/media`、`Android/obb` 等 Android 私有存储目录；管理应用会明确拒绝 `Android/data`。
 - `allowed_real_paths` 支持 `*` 和 `?` 通配符。
 - `allowed_real_paths` 支持 `!` 排除前缀，例如 `!Download/Private`。
-- `path_mappings` 只接受普通相对路径，不支持 `!`、`*`、`?`。
+- `allowed_real_paths` 支持 `^` 只读前缀，例如 `^Documents/MyApp`。
+- `allowed_real_paths` 支持 `$` 不可访问前缀，例如 `$Download/Private`；它优先于映射、排除与允许规则。
+- `path_mappings` 只接受普通相对路径，不支持 `!`、`^`、`$`、`*`、`?`。
 - `request_path` 和 `final_path` 不能相同。
 
 ### 手动改配置后如何生效

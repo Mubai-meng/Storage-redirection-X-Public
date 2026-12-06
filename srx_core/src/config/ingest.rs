@@ -75,6 +75,7 @@ pub fn parse_app_config(state: &mut SettingsState, package_name: &str, json_cont
             allowed_real_paths: Vec::new(),
             excluded_real_paths: Vec::new(),
             readonly_real_paths: Vec::new(),
+            denied_real_paths: Vec::new(),
             path_mappings: Vec::new(),
         };
 
@@ -114,11 +115,14 @@ pub fn parse_app_config(state: &mut SettingsState, package_name: &str, json_cont
                         user_profile.allowed_real_paths.push(resolved.clone());
                         user_profile.readonly_real_paths.push(resolved);
                     }
+                    // 不可访问目录不恢复真实内容，由挂载阶段用空目录覆盖
+                    RealPathRuleKind::Denied => user_profile.denied_real_paths.push(resolved),
                 }
             }
             normalize_paths(&mut user_profile.allowed_real_paths);
             normalize_paths(&mut user_profile.excluded_real_paths);
             normalize_paths(&mut user_profile.readonly_real_paths);
+            normalize_paths(&mut user_profile.denied_real_paths);
         }
 
         if let Some(mappings_value) = user_obj.get("path_mappings") {
@@ -251,9 +255,10 @@ enum RealPathRuleKind {
     Allowed,
     Excluded,
     ReadOnly,
+    Denied,
 }
 
-// ! 前缀表示排除规则，^ 前缀表示只读规则，返回 (规则类型, 绝对路径)
+// ! 前缀表示排除规则，^ 前缀表示只读规则，$ 前缀表示不可访问规则
 fn resolve_allowed_path_rule_for_user(
     raw_path: &str,
     storage_root: &str,
@@ -267,6 +272,8 @@ fn resolve_allowed_path_rule_for_user(
         (RealPathRuleKind::Excluded, stripped.trim_start())
     } else if let Some(stripped) = raw_trimmed.strip_prefix('^') {
         (RealPathRuleKind::ReadOnly, stripped.trim_start())
+    } else if let Some(stripped) = raw_trimmed.strip_prefix('$') {
+        (RealPathRuleKind::Denied, stripped.trim_start())
     } else {
         (RealPathRuleKind::Allowed, raw_trimmed)
     };

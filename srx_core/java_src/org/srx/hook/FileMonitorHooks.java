@@ -159,7 +159,7 @@ public final class FileMonitorHooks extends Hooker {
         String name = method.getName();
         if ((name.equals("onFileOpenForFuse") || name.equals("isOpenAllowedForFuse")
                 || name.equals("insertFileIfNecessaryForFuse")
-                || name.equals("isDirAccessAllowed"))
+                || name.equals("isDirAccessAllowedForFuse"))
             && fuseSignature(method)) {
           if (signatures.add(name + java.util.Arrays.toString(method.getParameterTypes()))) {
             methods.add(method);
@@ -203,7 +203,7 @@ public final class FileMonitorHooks extends Hooker {
     if (kind.equals("media_open"))
       return guardedOpen(args);
     // FUSE 的 mkdir 只经 isDirAccessAllowed(kCreateDirectoryRequest) 判定
-    if (kind.equals("isDirAccessAllowed"))
+    if (kind.equals("isDirAccessAllowedForFuse"))
       return dirAccessCallback(args);
     if (kind.startsWith("media_") || kind.startsWith("download_"))
       return providerOperation(args);

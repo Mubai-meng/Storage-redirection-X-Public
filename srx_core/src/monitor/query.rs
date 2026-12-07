@@ -174,7 +174,7 @@ pub fn rows(path: &Path, before: i64, after: i64, limit: usize) -> io::Result<Ve
                 let op = stmt.text(7);
                 let flags = stmt.number(9);
                 let status = stmt.number(8);
-                let operation = if op == "creat" || op.ends_with("insert") {
+                let operation = if op == "creat" || op == "mkdir" || op.ends_with("insert") {
                     "CREATE"
                 } else if op.ends_with("update") {
                     "UPDATE"

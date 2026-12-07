@@ -19,6 +19,8 @@ import org.srx.monitor.MonitorProtocol;
 // 通过媒体服务收集共享存储访问，事件异步发送给独立服务。
 public final class FileMonitorHooks extends Hooker {
   private static final String TAG = "SrxFileMonitor";
+  // 对齐 MediaProviderWrapper.cpp 的 DirectoryAccessRequestType.kCreateDirectoryRequest
+  private static final int CREATE_DIRECTORY_REQUEST = 3;
   private static final HashSet<Method> INSTALLED = new HashSet<>();
   private static volatile IBinder service;
   private static IBinder.DeathRecipient serviceDeath;
@@ -156,7 +158,8 @@ public final class FileMonitorHooks extends Hooker {
       for (Method method : c.getDeclaredMethods()) {
         String name = method.getName();
         if ((name.equals("onFileOpenForFuse") || name.equals("isOpenAllowedForFuse")
-                || name.equals("insertFileIfNecessaryForFuse"))
+                || name.equals("insertFileIfNecessaryForFuse")
+                || name.equals("isDirAccessAllowed"))
             && fuseSignature(method)) {
           if (signatures.add(name + java.util.Arrays.toString(method.getParameterTypes()))) {
             methods.add(method);
@@ -199,6 +202,9 @@ public final class FileMonitorHooks extends Hooker {
       return guardedDelete(args);
     if (kind.equals("media_open"))
       return guardedOpen(args);
+    // FUSE 的 mkdir 只经 isDirAccessAllowed(kCreateDirectoryRequest) 判定
+    if (kind.equals("isDirAccessAllowed"))
+      return dirAccessCallback(args);
     if (kind.startsWith("media_") || kind.startsWith("download_"))
       return providerOperation(args);
     Object result;
@@ -277,6 +283,16 @@ public final class FileMonitorHooks extends Hooker {
     if (kind.equals("onFileOpenForFuse") && returnedUid >= 0)
       return returnedUid;
     return (Integer) args[kind.equals("onFileOpenForFuse") ? 3 : 2];
+  }
+
+  // 仅目录创建判定进入后续处理，readdir 等高频判定只多一次整数比较
+  private Object dirAccessCallback(Object[] args) throws Throwable {
+    if (args.length <= 3 || (Integer) args[3] != CREATE_DIRECTORY_REQUEST)
+      return callBackup(args);
+    Object result = callBackup(args);
+    if (result instanceof Integer && (Integer) result == 0)
+      emit((Integer) args[2], (String) args[1], "mkdir", 0);
+    return result;
   }
 
   private void reportFuse(Object[] args, int status, int returnedUid) {
@@ -480,7 +496,7 @@ public final class FileMonitorHooks extends Hooker {
       flags |= MonitorProtocol.BLOCKED;
     if (status == 17 || status == -17)
       flags = MonitorProtocol.EXISTS;
-    if (operation.equals("creat") || operation.endsWith("insert"))
+    if (operation.equals("creat") || operation.equals("mkdir") || operation.endsWith("insert"))
       flags |= MonitorProtocol.CREATE;
     final String writer = provider.getContext().getPackageName();
     EVENTS.offer(new Event(uid, flags, status, writer, path, operation));

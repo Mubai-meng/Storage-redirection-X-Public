@@ -3,6 +3,7 @@ package com.storage.redirect.x.ui.page
 import android.graphics.drawable.Drawable
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -88,11 +89,15 @@ private val FILE_MONITOR_ICON_GAP = 10.dp
 private val FILE_MONITOR_SOURCE_TOP_SPACING = 8.dp
 private val FILE_MONITOR_PATH_TOP_SPACING = 4.dp
 
+// uid 与 userId 的换算基数，与模板页浏览存储目录的口径一致
+private const val MONITOR_UID_RANGE = 100000
+
 @Composable
 fun FileMonitorPage(
     monitorViewModel: FileMonitorViewModel = viewModel(),
     bottomInnerPadding: Dp = 0.dp,
     onMenuStateChange: (Boolean) -> Unit = {},
+    onEntryClick: ((packageName: String, appName: String, userId: Int) -> Unit)? = null,
 ) {
     val context = LocalContext.current
     val uiState by monitorViewModel.uiState.collectAsState()
@@ -262,7 +267,28 @@ fun FileMonitorPage(
         ) {
             item { MonitorStatus(uiState) }
             items(filteredEntries, key = { it.sequence }) { entry ->
-                MonitorEntryCard(entry, appNames[entry.actorIdentity] ?: entry.actorIdentity, appIcons[entry.actorIdentity])
+                val identity = entry.actorIdentity
+                val openRuleConfig = onEntryClick
+                // 没有对应应用身份的记录（如共享 UID 之外的系统来源）保留展开行为
+                val openTarget = if (
+                    openRuleConfig != null && identity.isNotBlank() && identity != "-"
+                ) {
+                    {
+                        openRuleConfig(
+                            identity,
+                            appNames[identity] ?: identity,
+                            if (entry.uid > 0) entry.uid / MONITOR_UID_RANGE else 0,
+                        )
+                    }
+                } else {
+                    null
+                }
+                MonitorEntryCard(
+                    entry = entry,
+                    appName = appNames[identity] ?: identity,
+                    appIcon = appIcons[identity],
+                    onOpenRuleConfig = openTarget,
+                )
             }
             if (uiState.hasMore) {
                 item { MonitorLoadMore(uiState, monitorViewModel::loadMore) }
@@ -401,12 +427,13 @@ private fun monitorActionLabel(type: MonitorActionType): String = stringResource
     MonitorActionType.SYNC -> R.string.file_monitor_action_sync
 })
 
-// 文件监视条目卡片
+// 文件监视条目卡片：点按进入该应用的重定向编辑，点按路径展开完整内容
 @Composable
 private fun MonitorEntryCard(
     entry: FileMonitorEntry,
     appName: String,
-    appIcon: Drawable?
+    appIcon: Drawable?,
+    onOpenRuleConfig: (() -> Unit)?,
 ) {
     val colorScheme = MiuixTheme.colorScheme
     val actionLabel = monitorActionLabel(entry.actionType)
@@ -425,7 +452,7 @@ private fun MonitorEntryCard(
         MonitorResultState.SUCCESS -> stringResource(R.string.file_monitor_result_success) to STATUS_SUCCESS_COLOR
         MonitorResultState.FAILED -> stringResource(R.string.file_monitor_result_failed) to colorScheme.error
     }
-    // 路径默认两行，点按卡片展开完整时间与路径。
+    // 路径默认两行，点按路径展开完整时间与路径；无对应应用时整卡保留展开行为。
     var isExpanded by rememberSaveable(entry.timestamp, entry.path) { mutableStateOf(false) }
 
     Card(
@@ -434,7 +461,7 @@ private fun MonitorEntryCard(
             horizontal = FILE_MONITOR_CARD_HORIZONTAL_PADDING,
             vertical = FILE_MONITOR_CARD_VERTICAL_PADDING,
         ),
-        onClick = { isExpanded = !isExpanded },
+        onClick = { if (onOpenRuleConfig != null) onOpenRuleConfig() else isExpanded = !isExpanded },
     ) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             MonitorAppIcon(drawable = appIcon, modifier = Modifier.size(FILE_MONITOR_APP_ICON_SIZE))
@@ -470,7 +497,9 @@ private fun MonitorEntryCard(
         }
         Text(
             text = entry.displayPath,
-            modifier = Modifier.padding(top = FILE_MONITOR_PATH_TOP_SPACING),
+            modifier = Modifier
+                .padding(top = FILE_MONITOR_PATH_TOP_SPACING)
+                .clickable { isExpanded = !isExpanded },
             style = MiuixTheme.textStyles.body2,
             color = colorScheme.onSurfaceVariantSummary,
             fontFamily = FontFamily.Monospace,

@@ -320,6 +320,9 @@ fun App(
                             2 -> FileMonitorPage(
                                 bottomInnerPadding = overlayBottomPadding,
                                 onMenuStateChange = { isAnyMenuOpen = it },
+                                onEntryClick = { packageName, appName, userId ->
+                                    pageStack.push(AppPage.RuleConfig(packageName, appName, userId), waitForReady = true)
+                                },
                             )
                             3 -> SettingsPage(
                                 onOpenTheme = { pageStack.push(AppPage.Theme) },

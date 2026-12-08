@@ -4,8 +4,8 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.storage.redirect.x.data.model.FileMonitorEntry
 import com.storage.redirect.x.data.model.MonitorAggregation
-import com.storage.redirect.x.data.repository.FileMonitorRepository
 import com.storage.redirect.x.data.repository.ConfigRepository
+import com.storage.redirect.x.data.repository.FileMonitorRepository
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -14,6 +14,8 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 
 data class FileMonitorUiState(
@@ -36,7 +38,12 @@ class FileMonitorViewModel(
     private val _uiState = MutableStateFlow(FileMonitorUiState())
     val uiState: StateFlow<FileMonitorUiState> = _uiState.asStateFlow()
     private var refreshJob: Job? = null
+    private var loadMoreJob: Job? = null
+    // 已加载的原始记录（新到旧）与更早记录的游标，合并后再交给界面聚合
+    private var rawEntries: List<FileMonitorEntry> = emptyList()
     private var before = 0L
+    private var hasLoadedMore = false
+    private val pagingMutex = Mutex()
 
     init {
         refresh()
@@ -48,8 +55,13 @@ class FileMonitorViewModel(
     }
 
     fun refresh(isSilent: Boolean = false) {
-        if (isSilent && refreshJob?.isActive == true) return
-        refreshJob?.cancel()
+        // 静默刷新只补最新一页，避免与翻页请求互相覆盖
+        if (isSilent) {
+            if (refreshJob?.isActive == true) return
+        } else {
+            refreshJob?.cancel()
+            loadMoreJob?.cancel()
+        }
         refreshJob = viewModelScope.launch {
             if (!isSilent) {
                 _uiState.update { it.copy(isLoading = true, isLoadingMore = false) }
@@ -62,50 +74,87 @@ class FileMonitorViewModel(
                 return@launch
             }
             ConfigRepository.publishMonitorEnabled(page.isMonitoringEnabled)
-            val grouped =
-                withContext(Dispatchers.Default) {
-                    MonitorAggregation.group(page.entries)
+            pagingMutex.withLock {
+                if (!isSilent) {
+                    rawEntries = emptyList()
+                    hasLoadedMore = false
+                    before = 0L
                 }
-            before = page.entries.lastOrNull()?.sequence ?: 0L
-            _uiState.update {
-                it.copy(
-                    entries = grouped,
-                    isLoading = false,
-                    hasMore = page.hasMore,
-                    lostRecords = page.lost,
-                    writeErrors = page.writeErrors,
-                    hasLoadError = false,
-                    isDaemonStale = page.daemonUpdatedMs == 0L ||
-                        System.currentTimeMillis() - page.daemonUpdatedMs > 15000,
-                )
+                val merged = mergeWithLoadedHistory(page.entries)
+                val grouped = withContext(Dispatchers.Default) { MonitorAggregation.group(merged) }
+                rawEntries = merged
+                before = merged.lastOrNull()?.sequence ?: 0L
+                _uiState.update {
+                    it.copy(
+                        entries = grouped,
+                        isLoading = false,
+                        // 翻页过的列表沿用翻页结果，避免刷新把已加载完的历史又标记成还有更多
+                        hasMore = if (hasLoadedMore) it.hasMore else page.hasMore,
+                        lostRecords = page.lost,
+                        writeErrors = page.writeErrors,
+                        hasLoadError = false,
+                        isDaemonStale = page.daemonUpdatedMs == 0L ||
+                            System.currentTimeMillis() - page.daemonUpdatedMs > 15000,
+                    )
+                }
             }
         }
     }
 
+    // 最新一页与已加载的更早记录拼接；静默刷新读到空页时保留已翻出的历史
+    private fun mergeWithLoadedHistory(fresh: List<FileMonitorEntry>): List<FileMonitorEntry> {
+        if (!hasLoadedMore || rawEntries.isEmpty()) return fresh
+        if (fresh.isEmpty()) return rawEntries
+        val oldestFresh = fresh.minOf { it.sequence }
+        return fresh + rawEntries.filter { it.sequence < oldestFresh }
+    }
+
     fun clear() {
+        refreshJob?.cancel()
+        loadMoreJob?.cancel()
         viewModelScope.launch {
             _uiState.update { it.copy(isLoading = true) }
-            monitorRepo.clear()
-            before = 0L
+            pagingMutex.withLock {
+                monitorRepo.clear()
+                rawEntries = emptyList()
+                hasLoadedMore = false
+                before = 0L
+            }
+            // 清空后不能沿用旧历史，否则空页合并会把已删除的记录重新贴回列表
+            _uiState.update { it.copy(entries = emptyList(), hasMore = false) }
             refresh(isSilent = false)
         }
     }
 
     fun loadMore() {
-        if (!_uiState.value.hasMore || _uiState.value.isLoading || _uiState.value.isLoadingMore)
-            return
-        refreshJob = viewModelScope.launch {
+        val state = _uiState.value
+        if (!state.hasMore || state.isLoading || state.isLoadingMore) return
+        loadMoreJob?.cancel()
+        loadMoreJob = viewModelScope.launch {
             _uiState.update { it.copy(isLoadingMore = true) }
             val page = monitorRepo.loadPage(before = before)
             if (page == null) {
                 _uiState.update { it.copy(isLoadingMore = false, hasLoadError = true) }
                 return@launch
             }
-            val combined = _uiState.value.entries + page.entries
-            val grouped = withContext(Dispatchers.Default) { MonitorAggregation.group(combined) }
-            before = page.entries.lastOrNull()?.sequence ?: before
-            _uiState.update {
-                it.copy(entries = grouped, hasMore = page.hasMore, isLoadingMore = false, hasLoadError = false)
+            pagingMutex.withLock {
+                // 静默刷新可能已把同一页并入，按 sequence 去重后再拼接
+                val known = rawEntries.mapTo(HashSet()) { it.sequence }
+                val added = page.entries.filter { known.add(it.sequence) }
+                val merged = rawEntries + added
+                val grouped = withContext(Dispatchers.Default) { MonitorAggregation.group(merged) }
+                rawEntries = merged
+                hasLoadedMore = true
+                before = merged.lastOrNull()?.sequence ?: before
+                _uiState.update {
+                    it.copy(
+                        entries = grouped,
+                        // 整页都是已加载记录说明没有更早的内容了，避免重复点击原地打转
+                        hasMore = page.hasMore && added.isNotEmpty(),
+                        isLoadingMore = false,
+                        hasLoadError = false,
+                    )
+                }
             }
         }
     }

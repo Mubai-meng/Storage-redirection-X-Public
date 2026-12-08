@@ -49,7 +49,8 @@ final class FilteringCursor extends AbstractCursor {
     Hooker.logCursor("wrap", base, pathColumn, count, count, callerUid);
     if (count <= 0)
       return base;
-    boolean hideOpaqueRows = isAnyPublicMediaRootHidden(callerUid);
+    // 精确单条目查询供 Provider 内部 isPending 等流程使用，隐藏会让调用方误判该行不存在
+    boolean hideOpaqueRows = !preserveMissingTargets && isAnyPublicMediaRootHidden(callerUid);
     if (pathColumn < 0 && relativePathColumn < 0 && bucketIdColumn < 0 &&
         hideOpaqueRows) {
       Hooker.logFilter("filter_opaque", -1, callerUid);

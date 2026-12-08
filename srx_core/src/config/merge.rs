@@ -77,6 +77,8 @@ impl SettingsHub {
         merged
     }
 
+    // 按重定向落点推断应用。公共 request_path 上的条目不能用于归属，
+    // 否则一个应用映射公共目录会把其他调用方的同目录条目误判成该应用。
     pub fn resolve_redirect_package_by_path_for_user(&self, app_uid: i32, path: &str) -> String {
         let apps = {
             let state = self.state.lock().unwrap_or_else(|err| err.into_inner());
@@ -108,18 +110,18 @@ impl SettingsHub {
             };
 
             for mapping in &user.path_mappings {
-                if mapping.request_path.is_empty() {
+                if mapping.final_path.is_empty() {
                     continue;
                 }
 
-                let is_exact = normalized == mapping.request_path;
+                let is_exact = normalized == mapping.final_path;
                 let is_prefix =
-                    paths::starts_with(&normalized, &format!("{}/", mapping.request_path));
+                    paths::starts_with(&normalized, &format!("{}/", mapping.final_path));
                 if !is_exact && !is_prefix {
                     continue;
                 }
 
-                let prefix_len = mapping.request_path.len();
+                let prefix_len = mapping.final_path.len();
                 if prefix_len < matched_prefix_len {
                     continue;
                 }

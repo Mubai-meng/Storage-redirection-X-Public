@@ -43,7 +43,7 @@ pub(crate) fn rewrite_cursor_storage_path_for_caller(
     })
 }
 
-// 创建或扫描时按调用方求实际落盘路径，不要求目标已存在；caller_uid 未知时按映射路径反推应用
+// 创建或扫描时按调用方求实际落盘路径，不要求目标已存在；caller_uid 未知时按重定向落点反推应用
 pub(crate) fn resolve_redirect_target_for_caller(path: &str, caller_uid: i32) -> Option<String> {
     crate::hook::refresh_runtime_config_throttled();
     let (caller_package, caller_uid) = if caller_uid >= 0 {

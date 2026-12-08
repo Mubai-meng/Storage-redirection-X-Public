@@ -92,21 +92,29 @@ private fun BrowserEmptyState(state: PathBrowserState, topPadding: Dp, bottomPad
     PageMessageState(
         icon = when {
             state.hasLoadError -> AppIcons.Warning
+            state.isPrivateDirMissing -> AppIcons.FolderOpen
             state.query.isNotBlank() -> AppIcons.Search
             else -> AppIcons.FolderOpen
         },
         title = stringResource(
             when {
                 state.hasLoadError -> R.string.rule_config_browser_load_failed
+                state.isPrivateDirMissing -> R.string.browser_private_dir_missing
                 state.query.isNotBlank() -> R.string.browser_no_results
                 else -> R.string.rule_config_browser_empty
             },
         ),
+        message = if (state.isPrivateDirMissing) {
+            stringResource(R.string.browser_private_dir_missing_message)
+        } else {
+            null
+        },
         contentPadding = PaddingValues(top = topPadding, bottom = bottomPadding),
         modifier = Modifier.testTag("browser_empty_state"),
         action = {
             when {
-                state.hasLoadError -> BrowserButton(stringResource(R.string.common_retry), { state.reloadKey++ })
+                state.hasLoadError || state.isPrivateDirMissing ->
+                    BrowserButton(stringResource(R.string.common_retry), { state.reloadKey++ })
                 state.query.isNotBlank() -> BrowserButton(stringResource(R.string.browser_clear_search), { state.query = "" })
                 state.multiSelect && state.canSelect(state.currentPath) &&
                     state.selectionOf(state.currentPath) != DirectorySelection.Covered -> BrowserButton(

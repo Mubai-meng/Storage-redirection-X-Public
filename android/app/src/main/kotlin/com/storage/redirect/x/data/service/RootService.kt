@@ -100,16 +100,24 @@ object RootService {
 
     private fun shellQuote(value: String): String = "'" + value.replace("'", "'\\''") + "'"
 
-    suspend fun runCommand(command: String): CommandResult = withContext(Dispatchers.IO) {
+    // expectedFailureCodes 用于调用方已建模的可预期结果，此类退出码不记为 warning
+    suspend fun runCommand(
+        command: String,
+        expectedFailureCodes: Set<Int> = emptySet(),
+    ): CommandResult = withContext(Dispatchers.IO) {
         try {
             val process = Runtime.getRuntime().exec(arrayOf("su", "-c", command))
+            // stderr 与 stdout 并行读取，单侧写满管道时两边不会互相等待
+            val stderr = StringBuilder()
+            val stderrReader = Thread { stderr.append(process.errorStream.bufferedReader().readText()) }
+            stderrReader.start()
             val stdout = process.inputStream.bufferedReader().readText()
-            val stderr = process.errorStream.bufferedReader().readText()
+            stderrReader.join()
             val exitCode = process.waitFor()
-            if (exitCode != 0) {
+            if (exitCode != 0 && exitCode !in expectedFailureCodes) {
                 Logger.warn("Command failed [$exitCode]: $command | stderr=$stderr")
             }
-            CommandResult(exitCode, stdout, stderr)
+            CommandResult(exitCode, stdout, stderr.toString())
         } catch (e: Exception) {
             Logger.error("Command error: $command | ${e.message}")
             CommandResult(-1, "", e.message ?: "")

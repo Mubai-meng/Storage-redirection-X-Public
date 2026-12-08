@@ -310,6 +310,8 @@
     <string name="browser_settings">浏览设置</string>
     <string name="browser_storage">内部存储</string>
     <string name="browser_private_storage">应用私有目录</string>
+    <string name="browser_private_dir_missing">应用私有目录尚未生成</string>
+    <string name="browser_private_dir_missing_message">先对目标应用启用重定向并启动一次，然后再重试</string>
     <string name="browser_search">搜索当前目录</string>
     <string name="browser_clear_search">清除搜索</string>
     <string name="browser_directory_count">文件夹 · %1$d</string>

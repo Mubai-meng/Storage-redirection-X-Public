@@ -9,6 +9,7 @@ import androidx.compose.runtime.setValue
 import com.storage.redirect.x.data.model.PathValidationResult
 import com.storage.redirect.x.data.model.RealPathRuleMode
 import com.storage.redirect.x.data.model.RedirectConfig
+import com.storage.redirect.x.data.repository.AppPrivateListing
 import com.storage.redirect.x.data.repository.PathBrowserRepository
 
 // Covered 表示祖先目录已选中，此目录随祖先一起生效
@@ -32,6 +33,9 @@ internal class PathBrowserState(
     var isLoading by mutableStateOf(true)
         private set
     var hasLoadError by mutableStateOf(false)
+        private set
+    // 私有挂载点尚未由模块生成，属于可预期状态而非读取失败
+    var isPrivateDirMissing by mutableStateOf(false)
         private set
     var showHidden by mutableStateOf(true)
     var isDescending by mutableStateOf(false)
@@ -134,15 +138,22 @@ internal class PathBrowserState(
         val path = currentPath
         isLoading = true
         hasLoadError = false
+        isPrivateDirMissing = false
         directories = emptyList()
-        val result = if (packageName == null) {
-            repository.listRelativeDirectories(userId, path)
+        if (packageName == null) {
+            val result = repository.listRelativeDirectories(userId, path)
+            if (generation != loadGeneration) return
+            directories = result.orEmpty()
+            hasLoadError = result == null
         } else {
-            repository.listAppPrivateDirectories(userId, packageName, path)
+            val result = repository.listAppPrivateDirectories(userId, packageName, path)
+            if (generation != loadGeneration) return
+            when (result) {
+                is AppPrivateListing.Listed -> directories = result.directories
+                AppPrivateListing.NotCreated -> isPrivateDirMissing = true
+                AppPrivateListing.Failed -> hasLoadError = true
+            }
         }
-        if (generation != loadGeneration) return
-        directories = result.orEmpty()
-        hasLoadError = result == null
         isLoading = false
     }
 }

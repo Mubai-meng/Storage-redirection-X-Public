@@ -319,6 +319,8 @@
     <string name="browser_settings">Browse settings</string>
     <string name="browser_storage">Internal storage</string>
     <string name="browser_private_storage">App private storage</string>
+    <string name="browser_private_dir_missing">Private directory not created</string>
+    <string name="browser_private_dir_missing_message">Enable redirect for this app and start it once, then retry</string>
     <string name="browser_search">Search this folder</string>
     <string name="browser_clear_search">Clear search</string>
     <string name="browser_directory_count">Folders · %1$d</string>

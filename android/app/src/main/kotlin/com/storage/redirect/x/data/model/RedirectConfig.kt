@@ -101,6 +101,14 @@ data class RedirectConfig(
         return updateAppConfig(existing.copy(allowedRealPaths = newPaths))
     }
 
+    // 替换指定位置的规则，调用方保证 path 已带原模式前缀
+    fun updateAllowedRealPath(packageName: String, index: Int, path: String): RedirectConfig {
+        val existing = getAppConfig(packageName) ?: return this
+        if (index >= existing.allowedRealPaths.size) return this
+        val newPaths = existing.allowedRealPaths.toMutableList().apply { this[index] = path }
+        return updateAppConfig(existing.copy(allowedRealPaths = newPaths))
+    }
+
     // 添加路径映射
     fun addPathMapping(packageName: String, mapping: StoragePathMapping): RedirectConfig {
         val existing = getAppConfig(packageName)
@@ -117,6 +125,14 @@ data class RedirectConfig(
         val existing = getAppConfig(packageName) ?: return this
         if (index >= existing.pathMappings.size) return this
         val newMappings = existing.pathMappings.toMutableList().apply { removeAt(index) }
+        return updateAppConfig(existing.copy(pathMappings = newMappings))
+    }
+
+    // 替换指定位置的路径映射
+    fun updatePathMapping(packageName: String, index: Int, mapping: StoragePathMapping): RedirectConfig {
+        val existing = getAppConfig(packageName) ?: return this
+        if (index >= existing.pathMappings.size) return this
+        val newMappings = existing.pathMappings.toMutableList().apply { this[index] = mapping }
         return updateAppConfig(existing.copy(pathMappings = newMappings))
     }
 

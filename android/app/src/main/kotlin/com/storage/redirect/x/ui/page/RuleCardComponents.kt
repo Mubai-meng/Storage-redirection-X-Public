@@ -59,9 +59,14 @@ internal fun RuleSectionTitle(title: String) {
 
 // 排除、只读与不可访问规则去掉前缀，分别用红色、黄色与深红色标签标出
 @Composable
-internal fun AllowedPathRow(path: String, onDelete: () -> Unit, modifier: Modifier = Modifier) {
+internal fun AllowedPathRow(
+    path: String,
+    onDelete: () -> Unit,
+    modifier: Modifier = Modifier,
+    onEdit: (() -> Unit)? = null,
+) {
     val mode = RealPathRuleMode.of(path)
-    RuleRow(onDelete = onDelete, modifier = modifier) {
+    RuleRow(onEdit = onEdit, onDelete = onDelete, modifier = modifier) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Text(
                 text = path.trim().removePrefix(mode.prefix),
@@ -99,8 +104,9 @@ internal fun PathMappingRow(
     finalPath: String,
     onDelete: () -> Unit,
     modifier: Modifier = Modifier,
+    onEdit: (() -> Unit)? = null,
 ) {
-    RuleRow(onDelete = onDelete, modifier = modifier) {
+    RuleRow(onEdit = onEdit, onDelete = onDelete, modifier = modifier) {
         Text(
             text = requestPath,
             fontFamily = FontFamily.Monospace,
@@ -123,6 +129,7 @@ internal fun PathMappingRow(
 // 卡片内的规则行：点按编辑，右侧删除
 @Composable
 private fun RuleRow(
+    onEdit: (() -> Unit)?,
     onDelete: () -> Unit,
     modifier: Modifier,
     content: @Composable () -> Unit,
@@ -132,6 +139,7 @@ private fun RuleRow(
             .fillMaxWidth()
             .padding(horizontal = 8.dp, vertical = 2.dp)
             .clip(RoundedCornerShape(12.dp))
+            .clickable(enabled = onEdit != null, onClick = { onEdit?.invoke() })
             .padding(start = RULE_CARD_CONTENT_PADDING, end = 4.dp, top = 4.dp, bottom = 4.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
@@ -212,6 +220,7 @@ internal fun LazyListScope.rulePathSection(
     addTestTag: String,
     itemTagPrefix: String? = null,
     onAdd: () -> Unit,
+    onEdit: ((Int) -> Unit)? = null,
     onDelete: (Int) -> Unit,
 ) {
     item {
@@ -232,6 +241,7 @@ internal fun LazyListScope.rulePathSection(
                 AllowedPathRow(
                     path = path,
                     onDelete = { onDelete(index) },
+                    onEdit = onEdit?.let { edit -> { edit(index) } },
                     modifier = if (itemTagPrefix == null) Modifier
                     else Modifier.testTag("${itemTagPrefix}_$index"),
                 )

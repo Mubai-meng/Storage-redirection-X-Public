@@ -121,9 +121,27 @@ fun RuleConfigPage(
 
     // 映射弹窗状态
     val showMappingDialog = remember { mutableStateOf(false) }
+    var editingMappingIndex by remember { mutableStateOf<Int?>(null) }
     var dialogMappingRequestPathInput by remember { mutableStateOf("") }
     var dialogMappingFinalPathInput by remember { mutableStateOf("") }
     var mappingDialogErrorResId by remember { mutableStateOf<Int?>(null) }
+
+    // 路径编辑弹窗状态
+    val showPathEditDialog = remember { mutableStateOf(false) }
+    var editingPathIndex by remember { mutableStateOf<Int?>(null) }
+    var dialogPathInput by remember { mutableStateOf("") }
+    var pathDialogErrorResId by remember { mutableStateOf<Int?>(null) }
+
+    // 点击规则行时按当前配置预填编辑弹窗，模式保持不变
+    val openPathEditor = { index: Int ->
+        val path = config.getAppConfig(packageName)?.allowedRealPaths?.getOrNull(index)
+        if (path != null) {
+            editingPathIndex = index
+            dialogPathInput = path.drop(RealPathRuleMode.of(path).prefix.length)
+            pathDialogErrorResId = null
+            showPathEditDialog.value = true
+        }
+    }
 
     // 删除确认弹窗
     val showDeleteDialog = remember { mutableStateOf(false) }
@@ -442,6 +460,7 @@ fun RuleConfigPage(
                         addTextResId = R.string.rule_config_add_path,
                         addTestTag = "rule_config_add_path",
                         onAdd = { browseStack.push(BrowseTarget.Path) },
+                        onEdit = openPathEditor,
                         onDelete = { index ->
                             deleteTarget = DeleteTarget.Path(index)
                             showDeleteDialog.value = true
@@ -457,6 +476,7 @@ fun RuleConfigPage(
                         addTextResId = R.string.rule_config_add_readonly_path,
                         addTestTag = "rule_config_add_readonly_path",
                         onAdd = { browseStack.push(BrowseTarget.ReadOnlyPath) },
+                        onEdit = openPathEditor,
                         onDelete = { index ->
                             deleteTarget = DeleteTarget.Path(index)
                             showDeleteDialog.value = true
@@ -472,6 +492,7 @@ fun RuleConfigPage(
                         addTextResId = R.string.rule_config_add_denied_path,
                         addTestTag = "rule_config_add_denied_path",
                         onAdd = { browseStack.push(BrowseTarget.DeniedPath) },
+                        onEdit = openPathEditor,
                         onDelete = { index ->
                             deleteTarget = DeleteTarget.Path(index)
                             showDeleteDialog.value = true
@@ -497,6 +518,13 @@ fun RuleConfigPage(
                                 PathMappingRow(
                                     requestPath = mapping.requestPath,
                                     finalPath = mapping.finalPath,
+                                    onEdit = {
+                                        editingMappingIndex = index
+                                        dialogMappingRequestPathInput = mapping.requestPath
+                                        dialogMappingFinalPathInput = mapping.finalPath
+                                        mappingDialogErrorResId = null
+                                        showMappingDialog.value = true
+                                    },
                                     onDelete = {
                                         deleteTarget = DeleteTarget.Mapping(index)
                                         showDeleteDialog.value = true
@@ -508,6 +536,7 @@ fun RuleConfigPage(
                                     icon = AppIcons.Add,
                                     text = stringResource(R.string.rule_config_add_mapping),
                                     onClick = {
+                                        editingMappingIndex = null
                                         dialogMappingRequestPathInput = ""
                                         dialogMappingFinalPathInput = ""
                                         mappingDialogErrorResId = null
@@ -538,10 +567,65 @@ fun RuleConfigPage(
         }
     }
 
-    // 映射添加弹窗
+    // 路径编辑弹窗，模式由原规则决定
+    WindowDialog(
+        show = showPathEditDialog.value,
+        title = stringResource(R.string.rule_config_edit_path),
+        onDismissRequest = {
+            pathDialogErrorResId = null
+            showPathEditDialog.value = false
+        }
+    ) {
+        RulePathField(
+            value = dialogPathInput,
+            onValueChange = {
+                dialogPathInput = it
+                pathDialogErrorResId = null
+            },
+            label = stringResource(R.string.rule_config_path_label),
+        )
+        pathDialogErrorResId?.let { errorResId ->
+            Spacer(Modifier.height(RULE_CONFIG_DIALOG_FIELD_SPACING))
+            Text(
+                text = stringResource(errorResId),
+                color = MiuixTheme.colorScheme.error,
+                style = MiuixTheme.textStyles.body2
+            )
+        }
+        Spacer(Modifier.height(RULE_CONFIG_DIALOG_BOTTOM_SPACING))
+        DialogButtonRow(
+            show = showPathEditDialog,
+            confirmText = stringResource(R.string.common_save),
+            onConfirm = {
+                val targetIndex = editingPathIndex ?: return@DialogButtonRow false
+                val appConfig = config.getAppConfig(packageName) ?: return@DialogButtonRow false
+                val original = appConfig.allowedRealPaths.getOrNull(targetIndex)
+                    ?: return@DialogButtonRow false
+                val mode = RealPathRuleMode.of(original)
+                val input = dialogPathInput.trim()
+                // 输入里的前缀不参与拼接，模式始终跟随原规则
+                val body = input.drop(RealPathRuleMode.of(input).prefix.length).trim()
+                val validation = RedirectConfig.validateRealPathRule(mode.prefix + body)
+                if (validation !is PathValidationResult.Valid) {
+                    pathDialogErrorResId = resolvePathValidationErrorResId(validation)
+                    return@DialogButtonRow false
+                }
+                pathDialogErrorResId = null
+                scope.launch {
+                    saveConfig(config.updateAllowedRealPath(packageName, targetIndex, validation.normalized))
+                }
+                true
+            }
+        )
+    }
+
+    // 映射添加与编辑弹窗
     WindowDialog(
         show = showMappingDialog.value && !isBrowsing,
-        title = stringResource(R.string.rule_config_add_mapping),
+        title = stringResource(
+            if (editingMappingIndex == null) R.string.rule_config_add_mapping
+            else R.string.rule_config_edit_mapping
+        ),
         summary = stringResource(R.string.rule_config_mapping_hint),
         onDismissRequest = {
             mappingDialogErrorResId = null
@@ -598,12 +682,18 @@ fun RuleConfigPage(
                 }
 
                 mappingDialogErrorResId = null
+                val editingIndex = editingMappingIndex
                 scope.launch {
                     val mapping = StoragePathMapping(
                         mappingRequestPathValidation.normalized,
                         mappingFinalPathValidation.normalized
                     )
-                    saveConfig(config.addPathMapping(packageName, mapping))
+                    val newConfig = if (editingIndex == null) {
+                        config.addPathMapping(packageName, mapping)
+                    } else {
+                        config.updatePathMapping(packageName, editingIndex, mapping)
+                    }
+                    saveConfig(newConfig)
                 }
                 true
             }

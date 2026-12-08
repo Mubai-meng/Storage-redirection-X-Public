@@ -241,9 +241,26 @@ private fun TemplateEditorPage(
     val browseStack = rememberPageStack<TemplateBrowseTarget>()
 
     val showMappingDialog = remember { mutableStateOf(false) }
+    var editingMappingIndex by remember { mutableStateOf<Int?>(null) }
     var dialogMappingRequestPathInput by remember { mutableStateOf("") }
     var dialogMappingFinalPathInput by remember { mutableStateOf("") }
     var mappingDialogErrorResId by remember { mutableStateOf<Int?>(null) }
+
+    val showPathEditDialog = remember { mutableStateOf(false) }
+    var editingPathIndex by remember { mutableStateOf<Int?>(null) }
+    var dialogPathInput by remember { mutableStateOf("") }
+    var pathDialogErrorResId by remember { mutableStateOf<Int?>(null) }
+
+    // 点击规则行时按当前模板预填编辑弹窗，模式保持不变
+    val openPathEditor = { index: Int ->
+        val path = currentTemplate.allowedRealPaths.getOrNull(index)
+        if (path != null) {
+            editingPathIndex = index
+            dialogPathInput = path.drop(RealPathRuleMode.of(path).prefix.length)
+            pathDialogErrorResId = null
+            showPathEditDialog.value = true
+        }
+    }
 
     val showDeleteDialog = remember { mutableStateOf(false) }
     var deleteTarget by remember { mutableStateOf<TemplateDeleteTarget?>(null) }
@@ -349,6 +366,7 @@ private fun TemplateEditorPage(
                     addTestTag = "template_add_allowed_path",
                     itemTagPrefix = "template_allowed_path_item",
                     onAdd = { browseStack.push(TemplateBrowseTarget.Path) },
+                    onEdit = openPathEditor,
                     onDelete = { index ->
                         deleteTarget = TemplateDeleteTarget.Path(index)
                         showDeleteDialog.value = true
@@ -363,6 +381,7 @@ private fun TemplateEditorPage(
                     addTestTag = "template_add_readonly_path",
                     itemTagPrefix = "template_readonly_path_item",
                     onAdd = { browseStack.push(TemplateBrowseTarget.ReadOnlyPath) },
+                    onEdit = openPathEditor,
                     onDelete = { index ->
                         deleteTarget = TemplateDeleteTarget.Path(index)
                         showDeleteDialog.value = true
@@ -377,6 +396,7 @@ private fun TemplateEditorPage(
                     addTestTag = "template_add_denied_path",
                     itemTagPrefix = "template_denied_path_item",
                     onAdd = { browseStack.push(TemplateBrowseTarget.DeniedPath) },
+                    onEdit = openPathEditor,
                     onDelete = { index ->
                         deleteTarget = TemplateDeleteTarget.Path(index)
                         showDeleteDialog.value = true
@@ -401,6 +421,13 @@ private fun TemplateEditorPage(
                             PathMappingRow(
                                 requestPath = mapping.requestPath,
                                 finalPath = mapping.finalPath,
+                                onEdit = {
+                                    editingMappingIndex = index
+                                    dialogMappingRequestPathInput = mapping.requestPath
+                                    dialogMappingFinalPathInput = mapping.finalPath
+                                    mappingDialogErrorResId = null
+                                    showMappingDialog.value = true
+                                },
                                 onDelete = {
                                     deleteTarget = TemplateDeleteTarget.Mapping(index)
                                     showDeleteDialog.value = true
@@ -413,6 +440,7 @@ private fun TemplateEditorPage(
                                 icon = AppIcons.Add,
                                 text = stringResource(R.string.rule_config_add_mapping),
                                 onClick = {
+                                    editingMappingIndex = null
                                     dialogMappingRequestPathInput = ""
                                     dialogMappingFinalPathInput = ""
                                     mappingDialogErrorResId = null
@@ -471,8 +499,64 @@ private fun TemplateEditorPage(
     }
 
     WindowDialog(
+        show = showPathEditDialog.value,
+        title = stringResource(R.string.rule_config_edit_path),
+        onDismissRequest = {
+            pathDialogErrorResId = null
+            showPathEditDialog.value = false
+        },
+    ) {
+        RulePathField(
+            value = dialogPathInput,
+            onValueChange = {
+                dialogPathInput = it
+                pathDialogErrorResId = null
+            },
+            label = stringResource(R.string.rule_config_path_label),
+            modifier = Modifier.testTag("template_path_edit_input"),
+        )
+        pathDialogErrorResId?.let { errorResId ->
+            Spacer(Modifier.height(TEMPLATE_DIALOG_FIELD_SPACING))
+            Text(
+                text = stringResource(errorResId),
+                color = MiuixTheme.colorScheme.error,
+                style = MiuixTheme.textStyles.body2,
+            )
+        }
+        Spacer(Modifier.height(TEMPLATE_DIALOG_BOTTOM_SPACING))
+        TemplateDialogButtonRow(
+            show = showPathEditDialog,
+            confirmText = stringResource(R.string.common_save),
+            confirmTag = "template_path_edit_confirm",
+            cancelTag = "template_path_edit_cancel",
+            onConfirm = {
+                val targetIndex = editingPathIndex ?: return@TemplateDialogButtonRow false
+                val original = currentTemplate.allowedRealPaths.getOrNull(targetIndex)
+                    ?: return@TemplateDialogButtonRow false
+                val mode = RealPathRuleMode.of(original)
+                val input = dialogPathInput.trim()
+                // 输入里的前缀不参与拼接，模式始终跟随原规则
+                val body = input.drop(RealPathRuleMode.of(input).prefix.length).trim()
+                val validation = RedirectConfig.validateRealPathRule(mode.prefix + body)
+                if (validation !is PathValidationResult.Valid) {
+                    pathDialogErrorResId = resolvePathValidationErrorResId(validation)
+                    return@TemplateDialogButtonRow false
+                }
+                pathDialogErrorResId = null
+                val paths = currentTemplate.allowedRealPaths.toMutableList()
+                paths[targetIndex] = validation.normalized
+                updateTemplate(currentTemplate.copy(allowedRealPaths = paths))
+                true
+            },
+        )
+    }
+
+    WindowDialog(
         show = showMappingDialog.value,
-        title = stringResource(R.string.rule_config_add_mapping),
+        title = stringResource(
+            if (editingMappingIndex == null) R.string.rule_config_add_mapping
+            else R.string.rule_config_edit_mapping
+        ),
         summary = stringResource(R.string.rule_config_mapping_hint),
         onDismissRequest = {
             mappingDialogErrorResId = null
@@ -528,7 +612,14 @@ private fun TemplateEditorPage(
                 }
 
                 val mapping = StoragePathMapping(requestValidation.normalized, finalValidation.normalized)
-                updateTemplate(currentTemplate.copy(pathMappings = currentTemplate.pathMappings + mapping))
+                val editingIndex = editingMappingIndex
+                val mappings = currentTemplate.pathMappings.toMutableList()
+                if (editingIndex == null) {
+                    mappings.add(mapping)
+                } else if (editingIndex in mappings.indices) {
+                    mappings[editingIndex] = mapping
+                }
+                updateTemplate(currentTemplate.copy(pathMappings = mappings))
                 true
             },
         )

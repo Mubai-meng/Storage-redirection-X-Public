@@ -30,6 +30,9 @@ public final class MonitorServer extends Binder {
   private final ConcurrentHashMap<String, Long> lossByProducer = new ConcurrentHashMap<>();
   private long policyModified = Long.MIN_VALUE;
   private final HashMap<String, String> failureByAuthority = new HashMap<>();
+  private String generation = UUID.randomUUID().toString();
+  private String publishedHealth;
+  private long nextHealth;
 
   private static final class Pending {
     final long time;
@@ -192,6 +195,8 @@ public final class MonitorServer extends Binder {
             pendingEvents.clear();
           }
           store.clear();
+          generation = UUID.randomUUID().toString();
+          publishHealth();
         }
       } catch (Exception error) {
         failure[0] = error;
@@ -238,6 +243,8 @@ public final class MonitorServer extends Binder {
   private void flushPending() {
     ArrayList<Pending> batch;
     synchronized (pendingEvents) {
+      if (pendingEvents.isEmpty())
+        return;
       batch = new ArrayList<>(pendingEvents);
     }
     ArrayList<MonitorRecord> records = new ArrayList<>(batch.size());
@@ -257,16 +264,23 @@ public final class MonitorServer extends Binder {
   private void publishHealth() throws Exception {
     JSONObject health = new JSONObject();
     health.put("version", 2);
-    health.put("updated_ms", System.currentTimeMillis());
+    health.put("generation", generation);
     health.put("sequence", store.latestId());
     health.put("write_errors", errors);
     health.put("lost", lost.get());
     health.put("connected", authorityByConnection.containsValue("media"));
     health.put("enabled", isEnabled);
+    String state = health.toString();
+    long now = SystemClock.elapsedRealtime();
+    if (state.equals(publishedHealth) && now < nextHealth)
+      return;
+    health.put("updated_ms", System.currentTimeMillis());
     File temporary = new File(HEALTH + ".tmp");
     Files.write(temporary.toPath(), health.toString().getBytes(StandardCharsets.UTF_8));
     if (!temporary.renameTo(new File(HEALTH)))
       throw new IOException("publish monitor status failed");
+    publishedHealth = state;
+    nextHealth = now + 10000;
   }
 
   private void readPolicy() throws Exception {
@@ -347,7 +361,9 @@ public final class MonitorServer extends Binder {
             info("waiting for provider monitor bridge: " + authority + " (" + failure + ")");
         }
       }
-      bridge.postDelayed(this, 5000);
+      if (!authorityByConnection.containsValue("media")
+          || !authorityByConnection.containsValue("downloads"))
+        bridge.postDelayed(this, 5000);
     }
   };
   private final ConcurrentHashMap<MonitorConnection, String> authorityByConnection =

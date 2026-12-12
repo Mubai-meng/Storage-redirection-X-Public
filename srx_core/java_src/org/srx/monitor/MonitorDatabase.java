@@ -10,6 +10,7 @@ import java.util.List;
 public final class MonitorDatabase implements AutoCloseable {
   private final SQLiteDatabase database;
   private long nextPrune;
+  private long latestId;
   private long lastRetention = Long.MIN_VALUE;
 
   public MonitorDatabase(File file) {
@@ -26,11 +27,13 @@ public final class MonitorDatabase implements AutoCloseable {
         + " writer TEXT NOT NULL, package TEXT NOT NULL, path TEXT NOT NULL,"
         + " func TEXT NOT NULL, status INTEGER NOT NULL, flags INTEGER NOT NULL)");
     database.execSQL("CREATE INDEX IF NOT EXISTS records_timestamp ON records(timestamp)");
+    latestId = readLatestId();
   }
 
   public void append(List<MonitorRecord> records) {
     if (records.isEmpty())
       return;
+    long nextLatestId = latestId;
     database.beginTransaction();
     try (SQLiteStatement insert = database.compileStatement(
              "INSERT INTO records(timestamp,uid,pid,writer,package,path,func,status,flags)"
@@ -46,12 +49,13 @@ public final class MonitorDatabase implements AutoCloseable {
         insert.bindString(7, record.operation);
         insert.bindLong(8, record.status);
         insert.bindLong(9, record.flags);
-        insert.executeInsert();
+        nextLatestId = Math.max(nextLatestId, insert.executeInsert());
       }
       database.setTransactionSuccessful();
     } finally {
       database.endTransaction();
     }
+    latestId = nextLatestId;
   }
 
   public void prune(long now, long retentionSeconds) {
@@ -61,16 +65,21 @@ public final class MonitorDatabase implements AutoCloseable {
     }
     if (now < nextPrune)
       return;
-    if (retentionSeconds > 0)
-      database.delete(
-          "records", "timestamp < ?", new String[] {Long.toString(now - retentionSeconds * 1000)});
+    if (retentionSeconds > 0 && database.delete(
+            "records", "timestamp < ?",
+            new String[] {Long.toString(now - retentionSeconds * 1000)}) > 0)
+      latestId = readLatestId();
     nextPrune = now + MonitorProtocol.PRUNE_INTERVAL_MS;
   }
 
   public void clear() {
     database.delete("records", null, null);
+    latestId = 0;
   }
   public long latestId() {
+    return latestId;
+  }
+  private long readLatestId() {
     try (Cursor c = database.rawQuery("SELECT COALESCE(MAX(id),0) FROM records", null)) {
       return c.moveToFirst() ? c.getLong(0) : 0;
     }

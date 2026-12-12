@@ -341,38 +341,18 @@ public final class FileMonitorHooks extends Hooker {
       values.put("_data", target);
   }
 
-  // isReadOnlyPath 只对真实存在的只读文件返回 true，应用经代写落在沙盒的文件不受限制
-  private boolean isReadOnly(String path, int uid) {
-    if (!Hooker.isReadOnlyPath(path, uid))
-      return false;
-    emit(uid, path, kind, 30);
-    return true;
-  }
-
-  // 不可访问目录及其条目在代写侧完全不开放，连只读打开也拒绝
-  private boolean isDenied(String path, int uid) {
-    if (!Hooker.isDeniedPath(path, uid))
-      return false;
-    emit(uid, path, kind, 13);
-    return true;
-  }
-
   private boolean isBlocked(String path, int uid) {
-    return isReadOnly(path, uid) || isDenied(path, uid);
+    int accessMode = Hooker.accessMode(path, uid, true);
+    if (accessMode == 0)
+      return false;
+    emit(uid, path, kind, accessMode == 1 ? 30 : 13);
+    return true;
   }
 
   // 改名、移动或移入回收站（改名为 .trashed- 前缀）都会改写只读或不可访问目录中的真实文件
-  private boolean isBlockedMove(Object[] args, int uid) {
-    ContentValues values = (ContentValues) args[2];
-    if (values == null
-        || !(values.containsKey("_data") || values.containsKey("relative_path")
-            || values.containsKey("_display_name") || values.containsKey("is_trashed")))
-      return false;
-    for (String path : paths((Uri) args[1], args, 3)) {
-      if (isBlocked(path, uid))
-        return true;
-    }
-    return false;
+  private static boolean isMove(ContentValues values) {
+    return values != null && (values.containsKey("_data") || values.containsKey("relative_path")
+        || values.containsKey("_display_name") || values.containsKey("is_trashed"));
   }
 
   // 任一命中行位于只读目录时整体拒绝，避免批量删除只删掉一部分
@@ -399,10 +379,15 @@ public final class FileMonitorHooks extends Hooker {
     if (uid == android.os.Process.myUid() || mode == null)
       return callBackup(args);
     for (String path : paths((Uri) args[1], null, 0)) {
-      if (isDenied(path, uid))
+      int accessMode = Hooker.accessMode(path, uid, mode.indexOf('w') >= 0);
+      if (accessMode == 2) {
+        emit(uid, path, kind, 13);
         throw new java.io.FileNotFoundException("denied: " + path);
-      if (mode.indexOf('w') >= 0 && isReadOnly(path, uid))
+      }
+      if (accessMode == 1) {
+        emit(uid, path, kind, 30);
         throw new java.io.FileNotFoundException("read-only: " + path);
+      }
     }
     return callBackup(args);
   }
@@ -414,18 +399,24 @@ public final class FileMonitorHooks extends Hooker {
       redirectDataPath((ContentValues) args[2], uid);
     if (uid == android.os.Process.myUid() || INSIDE_PROVIDER.get())
       return callBackup(args);
-    // 插入只读目录无需拦截：代写的文件与父目录由原生 Hook 落到调用方沙盒
-    if (isForeignMedia && kind.equals("media_update") && isBlockedMove(args, uid))
-      return 0;
-    if (!isEnabled)
+    ContentValues values = (ContentValues) args[2];
+    boolean shouldGuardMove = isForeignMedia && kind.equals("media_update") && isMove(values);
+    if (!isEnabled && !shouldGuardMove)
       return callBackup(args);
     INSIDE_PROVIDER.set(true);
     try {
       Uri uri = (Uri) args[1];
-      ContentValues values = (ContentValues) args[2];
       ArrayList<String> before = new ArrayList<>();
       if (kind.endsWith("update"))
         before = paths(uri, args, 3);
+      if (shouldGuardMove) {
+        for (String path : before) {
+          if (isBlocked(path, uid))
+            return 0;
+        }
+      }
+      if (!isEnabled)
+        return callBackup(args);
       Object result = callBackup(args);
       try {
         if (kind.endsWith("insert") && result instanceof Uri) {

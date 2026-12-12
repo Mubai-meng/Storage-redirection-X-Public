@@ -4,6 +4,7 @@ import android.content.Context;
 import android.net.Uri;
 import android.system.ErrnoException;
 import android.system.Os;
+import android.system.OsConstants;
 import android.system.StructStat;
 import android.util.Log;
 import java.io.File;
@@ -12,11 +13,27 @@ import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.util.Arrays;
-import java.util.Comparator;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.regex.Pattern;
 
 final class ThumbnailCache {
   private static final int MAX_FILES = 128;
   private static final long MAX_BYTES = 32L * 1024 * 1024;
+  private static final Pattern CACHE_NAME = Pattern.compile("[0-9a-f]{64}\\.jpg");
+  private static final AtomicBoolean IS_TRIMMING = new AtomicBoolean();
+  private static final AtomicBoolean IS_TRIM_PENDING = new AtomicBoolean();
+
+  private static final class CacheFile {
+    final File file;
+    final long bytes;
+    final long modified;
+
+    CacheFile(File file, StructStat stat) {
+      this.file = file;
+      bytes = stat.st_size;
+      modified = stat.st_mtim.tv_sec * 1000 + stat.st_mtim.tv_nsec / 1000000;
+    }
+  }
 
   private ThumbnailCache() {}
 
@@ -55,28 +72,58 @@ final class ThumbnailCache {
   }
 
   static void trim(File directory) {
-    File[] files = directory.listFiles(file -> file.getName().matches("[0-9a-f]{64}\\.jpg"));
+    IS_TRIM_PENDING.set(true);
+    if (!IS_TRIMMING.compareAndSet(false, true))
+      return;
+    try {
+      do {
+        IS_TRIM_PENDING.set(false);
+        trimDirectory(directory);
+      } while (IS_TRIM_PENDING.get());
+    } finally {
+      IS_TRIMMING.set(false);
+      if (IS_TRIM_PENDING.get())
+        trim(directory);
+    }
+  }
+
+  private static void trimDirectory(File directory) {
+    File[] files = directory.listFiles(file -> CACHE_NAME.matcher(file.getName()).matches());
     if (files == null) {
       Log.w("SRX", "thumbnail cache listing failed path=" + directory);
       return;
     }
     long bytes = 0;
-    for (File file : files)
-      bytes += file.length();
-    if (files.length <= MAX_FILES && bytes <= MAX_BYTES)
-      return;
-    Arrays.sort(files, Comparator.comparingLong(File::lastModified));
-    int count = files.length;
-    // 只清理自有缓存；已经返回的文件描述符仍持有对应内容。
+    CacheFile[] entries = new CacheFile[files.length];
+    int entryCount = 0;
     for (File file : files) {
+      StructStat stat;
+      try {
+        stat = Os.stat(file.getAbsolutePath());
+      } catch (ErrnoException error) {
+        if (error.errno == OsConstants.ENOENT)
+          continue;
+        Log.w("SRX", "thumbnail cache stat failed path=" + file, error);
+        return;
+      }
+      entries[entryCount++] = new CacheFile(file, stat);
+      bytes += stat.st_size;
+    }
+    if (entryCount <= MAX_FILES && bytes <= MAX_BYTES)
+      return;
+    Arrays.sort(entries, 0, entryCount,
+        (left, right) -> Long.compare(left.modified, right.modified));
+    int count = entryCount;
+    // 只清理自有缓存；已经返回的文件描述符仍持有对应内容。
+    for (int i = 0; i < entryCount; i++) {
       if (count <= MAX_FILES && bytes <= MAX_BYTES)
         break;
-      long size = file.length();
-      if (file.delete()) {
+      CacheFile entry = entries[i];
+      if (entry.file.delete()) {
         count--;
-        bytes -= size;
-      } else if (file.exists()) {
-        Log.w("SRX", "thumbnail cache eviction failed path=" + file);
+        bytes -= entry.bytes;
+      } else if (entry.file.exists()) {
+        Log.w("SRX", "thumbnail cache eviction failed path=" + entry.file);
       }
     }
   }

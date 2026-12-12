@@ -34,6 +34,7 @@ import top.yukonga.miuix.kmp.theme.MiuixTheme
 
 // 页面准备就绪回调：页面完成首屏数据准备后调用，触发进场平移动画
 val LocalPageReady = compositionLocalOf<() -> Unit> { {} }
+val LocalPageActive = compositionLocalOf { true }
 
 // 页面栈：转场照搬 only_player 的 NavHost，下层页面始终保持组合，返回后状态不丢
 @Stable
@@ -176,7 +177,9 @@ fun <T : Serializable> PageStackHost(
     val surface = MiuixTheme.colorScheme.surface
     Box(modifier.fillMaxSize()) {
         Box(Modifier.fillMaxSize().pageLayer(null, entries.firstOrNull(), direction, stack.hasPages)) {
-            base()
+            CompositionLocalProvider(LocalPageActive provides stack.isEmpty) {
+                base()
+            }
         }
         // 晚于底层页面注册，优先级更高；上层页面内部的返回处理再晚注册，优先于这里
         PredictiveBackHandler(enabled = stack.hasPages) { progress ->
@@ -200,7 +203,10 @@ fun <T : Serializable> PageStackHost(
                         // 拦下触摸，避免穿透到下层页面
                         .pointerInput(Unit) { awaitPointerEventScope { while (true) awaitPointerEvent() } },
                 ) {
-                    CompositionLocalProvider(LocalPageReady provides { entry.notifyReady() }) {
+                    CompositionLocalProvider(
+                        LocalPageReady provides { entry.notifyReady() },
+                        LocalPageActive provides (!isCovered && !entry.isRemoved),
+                    ) {
                         page(entry.route) { stack.pop(entry) }
                     }
                 }

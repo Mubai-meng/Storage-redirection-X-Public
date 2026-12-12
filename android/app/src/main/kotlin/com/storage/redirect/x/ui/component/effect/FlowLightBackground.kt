@@ -10,6 +10,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Modifier
@@ -20,6 +21,10 @@ import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.node.DrawModifierNode
 import androidx.compose.ui.node.ModifierNodeElement
 import androidx.compose.ui.node.invalidateDraw
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.compose.currentStateAsState
+import com.storage.redirect.x.ui.navigation.LocalPageActive
 import kotlin.math.cos
 import kotlin.math.floor
 import kotlin.math.sin
@@ -44,6 +49,8 @@ fun FlowLightBackground(
         return
     }
 
+    val lifecycleState by LocalLifecycleOwner.current.lifecycle.currentStateAsState()
+    val isPlaying = isAnimated && LocalPageActive.current && lifecycleState.isAtLeast(Lifecycle.State.STARTED)
     Box(modifier = modifier) {
         val surface = MiuixTheme.colorScheme.surface
         val isDarkTheme = surface.luminance() < 0.5f
@@ -53,8 +60,8 @@ fun FlowLightBackground(
         }
         val colorStage = remember { Animatable(0f) }
 
-        LaunchedEffect(isAnimated, preset) {
-            if (!isAnimated) return@LaunchedEffect
+        LaunchedEffect(isPlaying, preset) {
+            if (!isPlaying) return@LaunchedEffect
             var target = floor(colorStage.value) + 1f
             while (isActive) {
                 colorStage.animateTo(
@@ -72,7 +79,7 @@ fun FlowLightBackground(
                     painter = painter,
                     preset = preset,
                     surface = surface,
-                    isPlaying = isAnimated,
+                    isPlaying = isPlaying,
                     colorStage = { colorStage.value },
                 ),
         )

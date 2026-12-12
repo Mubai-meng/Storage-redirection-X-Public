@@ -301,6 +301,7 @@ fun App(
                     ) { page ->
                         when (page) {
                             0 -> HomePage(
+                                isActive = pagerState.settledPage == page,
                                 themeMode = themeSettings.colorMode.value,
                                 bottomInnerPadding = overlayBottomPadding,
                                 onMenuStateChange = { isAnyMenuOpen = it },
@@ -308,6 +309,7 @@ fun App(
                                 onLogsClick = { pageStack.push(AppPage.Logs, waitForReady = true) },
                             )
                             1 -> AppsPage(
+                                isActive = pagerState.settledPage == page,
                                 onAppClick = { packageName, appName, userId ->
                                     pageStack.push(AppPage.RuleConfig(packageName, appName, userId), waitForReady = true)
                                 },
@@ -318,6 +320,7 @@ fun App(
                                 onTemplatesClick = { pageStack.push(AppPage.Templates) },
                             )
                             2 -> FileMonitorPage(
+                                isActive = pagerState.settledPage == page,
                                 bottomInnerPadding = overlayBottomPadding,
                                 onMenuStateChange = { isAnyMenuOpen = it },
                                 onEntryClick = { packageName, appName, userId ->

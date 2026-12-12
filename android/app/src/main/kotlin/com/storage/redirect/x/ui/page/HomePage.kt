@@ -27,6 +27,9 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.repeatOnLifecycle
 import com.storage.redirect.x.R
 import com.storage.redirect.x.data.cache.DeviceInfoCache
 import com.storage.redirect.x.data.cache.HomeDataCache
@@ -42,6 +45,7 @@ import com.storage.redirect.x.ui.component.SrxScaffold
 import com.storage.redirect.x.ui.component.SrxTopAppBar
 import com.storage.redirect.x.ui.component.StatusCard
 import com.storage.redirect.x.ui.icon.AppIcons
+import com.storage.redirect.x.ui.navigation.LocalPageActive
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
@@ -64,6 +68,7 @@ private val HOME_DIALOG_BUTTON_SPACING = 12.dp
 
 @Composable
 fun HomePage(
+    isActive: Boolean = true,
     themeMode: Int = 0,
     bottomInnerPadding: Dp = 0.dp,
     onMenuStateChange: (Boolean) -> Unit = {},
@@ -82,12 +87,17 @@ fun HomePage(
         onMenuStateChange(isRestartDialogVisible)
     }
 
-    LaunchedEffect(Unit) {
-        HomeDataCache.ensureLoaded(moduleRepo, configRepo, context.packageManager, context.packageName)
-        DeviceInfoCache.ensureLoaded()
-        while (isActive) {
-            delay(3000)
-            HomeDataCache.refreshStats(moduleRepo)
+    val lifecycle = LocalLifecycleOwner.current.lifecycle
+    val isPageActive = isActive && LocalPageActive.current
+    LaunchedEffect(isPageActive, lifecycle) {
+        if (!isPageActive) return@LaunchedEffect
+        lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
+            HomeDataCache.ensureLoaded(moduleRepo, configRepo, context.packageManager, context.packageName)
+            DeviceInfoCache.ensureLoaded()
+            while (kotlinx.coroutines.currentCoroutineContext().isActive) {
+                delay(3000)
+                HomeDataCache.refreshStats(moduleRepo)
+            }
         }
     }
 

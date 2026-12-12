@@ -1,6 +1,7 @@
 use super::monitor;
 use super::path::{is_storage_path_fast, resolve_dirfd_path, resolve_path_for_dirfd};
 use super::stats::InterceptHub;
+use crate::logging::should_log_sample;
 use crate::platform::paths;
 use crate::redirect::{RedirectAction, RedirectDecision};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -14,33 +15,26 @@ static FAST_BYPASS_COUNT: AtomicU64 = AtomicU64::new(0);
 static RELATIVE_BYPASS_COUNT: AtomicU64 = AtomicU64::new(0);
 static DIAG_LOG_COUNT: AtomicU64 = AtomicU64::new(0);
 static DIAG_IMPORTANT_LOG_COUNT: AtomicU64 = AtomicU64::new(0);
-
-fn should_log_by_step(counter: &AtomicU64, step: u64) -> bool {
-    let current = counter.fetch_add(1, Ordering::Relaxed) + 1;
-    current == 1 || current.is_multiple_of(step)
-}
-
-fn should_log_diag_sample() -> bool {
-    should_log_by_step(&DIAG_LOG_COUNT, DIAG_LOG_STEP)
-}
-
-// 写/unlink/rename 走更高频采样
-fn should_log_diag_important_sample() -> bool {
-    should_log_by_step(&DIAG_IMPORTANT_LOG_COUNT, DIAG_IMPORTANT_LOG_STEP)
-}
+static REDIRECT_LOG_COUNT: AtomicU64 = AtomicU64::new(0);
+static ALLOW_LOG_COUNT: AtomicU64 = AtomicU64::new(0);
+static RENAME_LOG_COUNT: AtomicU64 = AtomicU64::new(0);
 
 pub fn log_diag_path_event(hub: &InterceptHub, op_name: &str, stage: &str, path: &str, flags: i32) {
-    if path.is_empty() || !is_storage_path_fast(path) {
+    if !log::log_enabled!(log::Level::Debug) || path.is_empty() || !is_storage_path_fast(path) {
         return;
     }
 
     let is_important =
         monitor::has_write_intent_flags(flags) || op_name == "unlink" || op_name == "rename";
     if is_important {
-        if !should_log_diag_important_sample() {
+        if !should_log_sample(
+            log::Level::Debug,
+            &DIAG_IMPORTANT_LOG_COUNT,
+            DIAG_IMPORTANT_LOG_STEP,
+        ) {
             return;
         }
-    } else if !should_log_diag_sample() {
+    } else if !should_log_sample(log::Level::Debug, &DIAG_LOG_COUNT, DIAG_LOG_STEP) {
         return;
     }
 
@@ -71,7 +65,17 @@ pub fn log_diag_redirect_decision(
     redirect_result: &RedirectDecision,
 ) {
     let is_redirected = matches!(redirect_result.action, RedirectAction::Redirect);
-    if !is_redirected && !should_log_diag_sample() {
+    let level = if is_redirected {
+        log::Level::Info
+    } else {
+        log::Level::Debug
+    };
+    let counter = if is_redirected {
+        &REDIRECT_LOG_COUNT
+    } else {
+        &ALLOW_LOG_COUNT
+    };
+    if !should_log_sample(level, counter, DIAG_LOG_STEP) {
         return;
     }
 
@@ -96,7 +100,8 @@ pub fn log_diag_redirect_decision(
     } else {
         from_path
     };
-    log::info!(
+    log::log!(
+        level,
         "diag redirect pkg={} op={} action={} from={} to={}",
         hub.get_package_name(),
         op_name,
@@ -115,11 +120,17 @@ pub fn log_diag_rename_decision(
 ) {
     let is_old_changed = !oldpath.is_empty() && oldpath != final_oldpath;
     let is_new_changed = !newpath.is_empty() && newpath != final_newpath;
-    if !is_old_changed && !is_new_changed && !should_log_diag_sample() {
+    let level = if is_old_changed || is_new_changed {
+        log::Level::Info
+    } else {
+        log::Level::Debug
+    };
+    if !should_log_sample(level, &RENAME_LOG_COUNT, DIAG_IMPORTANT_LOG_STEP) {
         return;
     }
 
-    log::info!(
+    log::log!(
+        level,
         "diag rename pkg={} old={} new={} final_old={} final_new={}",
         hub.get_package_name(),
         if oldpath.is_empty() {
@@ -146,7 +157,12 @@ pub fn log_diag_rename_decision(
 }
 
 pub fn record_fast_bypass(op_name: &str, pathname: &str) {
-    let current = FAST_BYPASS_COUNT.fetch_add(1, Ordering::Relaxed) + 1;
+    if !log::log_enabled!(log::Level::Debug) {
+        return;
+    }
+    let current = FAST_BYPASS_COUNT
+        .fetch_add(1, Ordering::Relaxed)
+        .wrapping_add(1);
     if current == 1 || current.is_multiple_of(FAST_BYPASS_LOG_STEP) {
         let normalized = paths::normalize(pathname);
         let is_absolute = pathname.starts_with('/');
@@ -179,11 +195,13 @@ pub fn log_relative_path_bypass(
     pathname: &str,
     flags: i32,
 ) {
-    if pathname.is_empty() || pathname.starts_with('/') {
+    if !log::log_enabled!(log::Level::Info) || pathname.is_empty() || pathname.starts_with('/') {
         return;
     }
 
-    let current = RELATIVE_BYPASS_COUNT.fetch_add(1, Ordering::Relaxed) + 1;
+    let current = RELATIVE_BYPASS_COUNT
+        .fetch_add(1, Ordering::Relaxed)
+        .wrapping_add(1);
     if !(current == 1 || current.is_multiple_of(RELATIVE_BYPASS_LOG_STEP)) {
         return;
     }

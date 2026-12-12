@@ -1,14 +1,16 @@
-// 滚动日志：超过行数上限时丢弃文件头部批量行
+// 固定分段轮转：当前段和历史段合计保留约 max_lines 行
+use std::collections::VecDeque;
 use std::fs::{self, File, OpenOptions};
-use std::io::{self, BufWriter, Write};
+use std::io::{self, BufRead, BufReader, BufWriter, Write};
+use std::os::fd::AsRawFd;
 use std::path::{Path, PathBuf};
 
-const TRIM_BATCH_LINES: usize = 200;
+pub(crate) const LOG_SEGMENT_COUNT: usize = 6;
 const FLUSH_BATCH_LINES: usize = 64;
 
 pub(crate) struct RollingLog {
     path: PathBuf,
-    max_lines: usize,
+    segment_lines: usize,
     line_count: usize,
     pending_flush: usize,
     writer: BufWriter<File>,
@@ -20,106 +22,217 @@ impl RollingLog {
         if let Some(parent) = path.parent() {
             fs::create_dir_all(parent)?;
         }
-        let file = OpenOptions::new().create(true).append(true).open(&path)?;
+        let _lock = lock_log(&path, libc::LOCK_EX)?;
+        OpenOptions::new().create(true).append(true).open(&path)?;
+        let segment_lines = max_lines.div_ceil(LOG_SEGMENT_COUNT);
+        let mut line_count = count_lines(&path)?;
+        if line_count > segment_lines {
+            split_existing_log(&path, line_count, max_lines, segment_lines)?;
+            line_count = (line_count.min(max_lines) - 1) % segment_lines + 1;
+        }
+        let file = OpenOptions::new().append(true).open(&path)?;
         Ok(Self {
-            line_count: count_lines(&path).unwrap_or(0),
-            max_lines,
+            line_count,
+            segment_lines,
             path,
             pending_flush: 0,
             writer: BufWriter::new(file),
         })
     }
 
-    pub(crate) fn append(&mut self, line: &str) {
+    pub(crate) fn append(&mut self, line: &str) -> io::Result<()> {
         if line.is_empty() {
-            return;
+            return Ok(());
         }
-        if writeln!(self.writer, "{line}").is_err() {
-            return;
+        if self.line_count >= self.segment_lines {
+            self.rotate()?;
         }
-
+        writeln!(self.writer, "{line}")?;
         self.line_count += 1;
         self.pending_flush += 1;
         if self.pending_flush >= FLUSH_BATCH_LINES {
-            self.flush();
+            self.flush()?;
         }
-        if self.line_count > self.max_lines {
-            self.trim();
-        }
+        Ok(())
     }
 
-    pub(crate) fn flush(&mut self) {
-        let _ = self.writer.flush();
+    pub(crate) fn has_pending(&self) -> bool {
+        self.pending_flush > 0
+    }
+
+    pub(crate) fn flush(&mut self) -> io::Result<()> {
+        self.writer.flush()?;
         self.pending_flush = 0;
+        Ok(())
     }
 
-    fn trim(&mut self) {
-        self.flush();
-        let drop_lines = self
-            .line_count
-            .saturating_sub(self.max_lines)
-            .saturating_add(TRIM_BATCH_LINES);
-        if drop_lines == 0 {
-            return;
+    fn rotate(&mut self) -> io::Result<()> {
+        self.flush()?;
+        let _lock = lock_log(&self.path, libc::LOCK_EX)?;
+        let permissions = self.writer.get_ref().metadata()?.permissions();
+        for index in (1..LOG_SEGMENT_COUNT - 1).rev() {
+            let source = segment_path(&self.path, index);
+            let destination = segment_path(&self.path, index + 1);
+            match fs::rename(source, destination) {
+                Ok(()) => {}
+                Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+                Err(error) => return Err(error),
+            }
         }
-        if trim_file_drop_head(&self.path, drop_lines).is_err() {
-            return;
-        }
-
-        self.line_count = self.line_count.saturating_sub(drop_lines);
-        if let Ok(file) = OpenOptions::new()
-            .create(true)
+        fs::rename(&self.path, segment_path(&self.path, 1))?;
+        let file = OpenOptions::new()
+            .create_new(true)
             .append(true)
-            .open(&self.path)
-        {
-            self.writer = BufWriter::new(file);
-        }
-    }
-
-    pub(crate) fn clear(&mut self) {
-        self.flush();
-        if fs::write(&self.path, []).is_err() {
-            return;
-        }
+            .open(&self.path)?;
+        file.set_permissions(permissions)?;
+        self.writer = BufWriter::new(file);
         self.line_count = 0;
-        self.pending_flush = 0;
-        if let Ok(file) = OpenOptions::new()
-            .create(true)
-            .append(true)
-            .open(&self.path)
-        {
-            self.writer = BufWriter::new(file);
+        Ok(())
+    }
+
+    pub(crate) fn clear(&mut self) -> io::Result<()> {
+        self.flush()?;
+        let _lock = lock_log(&self.path, libc::LOCK_EX)?;
+        self.writer.get_ref().set_len(0)?;
+        self.line_count = 0;
+        for index in 1..LOG_SEGMENT_COUNT {
+            match fs::remove_file(segment_path(&self.path, index)) {
+                Ok(()) => {}
+                Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+                Err(error) => return Err(error),
+            }
+        }
+        Ok(())
+    }
+}
+
+fn segment_path(path: &Path, index: usize) -> PathBuf {
+    if index == 0 {
+        return path.to_path_buf();
+    }
+    let mut name = path.as_os_str().to_os_string();
+    name.push(format!(".{index}"));
+    PathBuf::from(name)
+}
+
+fn lock_log(path: &Path, operation: libc::c_int) -> io::Result<File> {
+    let file = OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .read(true)
+        .write(true)
+        .open(path.with_extension("lock"))?;
+    loop {
+        if unsafe { libc::flock(file.as_raw_fd(), operation) } == 0 {
+            return Ok(file);
+        }
+        let error = io::Error::last_os_error();
+        if error.kind() != io::ErrorKind::Interrupted {
+            return Err(error);
         }
     }
 }
 
 fn count_lines(path: &Path) -> io::Result<usize> {
-    let data = fs::read(path)?;
-    Ok(data.iter().filter(|byte| **byte == b'\n').count())
+    let mut reader = BufReader::new(File::open(path)?);
+    let mut line = Vec::new();
+    let mut count = 0;
+    while reader.read_until(b'\n', &mut line)? > 0 {
+        count += 1;
+        line.clear();
+    }
+    Ok(count)
 }
 
-fn trim_file_drop_head(path: &Path, drop_lines: usize) -> io::Result<()> {
-    if drop_lines == 0 {
-        return Ok(());
+// 旧单文件仅在首次打开时流式拆段，后续轮转只移动目录项。
+fn split_existing_log(
+    path: &Path,
+    line_count: usize,
+    max_lines: usize,
+    segment_lines: usize,
+) -> io::Result<()> {
+    let mut reader = BufReader::new(File::open(path)?);
+    let permissions = reader.get_ref().metadata()?.permissions();
+    let retained_lines = line_count.min(max_lines);
+    let mut line = Vec::new();
+    for _ in 0..line_count - retained_lines {
+        reader.read_until(b'\n', &mut line)?;
+        line.clear();
     }
-
-    let data = fs::read(path)?;
-    let mut dropped = 0usize;
-    let mut start = 0usize;
-    while start < data.len() && dropped < drop_lines {
-        if data[start] == b'\n' {
-            dropped += 1;
+    let oldest_index = (retained_lines - 1) / segment_lines;
+    for index in (0..=oldest_index).rev() {
+        let destination = segment_path(path, index).with_extension(format!("split-{index}"));
+        let file = File::create(destination)?;
+        file.set_permissions(permissions.clone())?;
+        let mut writer = BufWriter::new(file);
+        let lines = if index == 0 {
+            (retained_lines - 1) % segment_lines + 1
+        } else {
+            segment_lines
+        };
+        for _ in 0..lines {
+            if reader.read_until(b'\n', &mut line)? == 0 {
+                return Err(io::Error::from(io::ErrorKind::UnexpectedEof));
+            }
+            writer.write_all(&line)?;
+            line.clear();
         }
-        start += 1;
+        writer.flush()?;
     }
+    for index in (0..=oldest_index).rev() {
+        let destination = segment_path(path, index);
+        fs::rename(destination.with_extension(format!("split-{index}")), destination)?;
+    }
+    Ok(())
+}
 
-    let remaining = if dropped >= drop_lines {
-        &data[start..]
-    } else {
-        &[]
+pub(crate) fn write_logs(
+    path: &Path,
+    tail_lines: Option<usize>,
+    output: &mut impl Write,
+) -> io::Result<()> {
+    let _lock = lock_log(path, libc::LOCK_SH)?;
+    let mut files = Vec::with_capacity(LOG_SEGMENT_COUNT);
+    for index in 0..LOG_SEGMENT_COUNT {
+        match File::open(segment_path(path, index)) {
+            Ok(file) => {
+                let size = file.metadata()?.len();
+                files.push(std::io::Read::take(file, size));
+            }
+            Err(error) if index > 0 && error.kind() == io::ErrorKind::NotFound => {}
+            Err(error) => return Err(error),
+        }
+    }
+    let Some(limit) = tail_lines else {
+        for mut file in files.into_iter().rev() {
+            io::copy(&mut file, output)?;
+        }
+        return Ok(());
     };
-    let temp_path = path.with_extension("tmp");
-    fs::write(&temp_path, remaining)?;
-    fs::rename(temp_path, path)?;
+
+    let mut selected = VecDeque::new();
+    for file in files {
+        let remaining = limit.saturating_sub(selected.len());
+        if remaining == 0 {
+            break;
+        }
+        let mut lines = VecDeque::new();
+        let mut reader = BufReader::new(file);
+        loop {
+            let mut line = Vec::new();
+            if reader.read_until(b'\n', &mut line)? == 0 {
+                break;
+            }
+            if lines.len() == remaining {
+                lines.pop_front();
+            }
+            lines.push_back(line);
+        }
+        lines.append(&mut selected);
+        selected = lines;
+    }
+    for line in selected {
+        output.write_all(&line)?;
+    }
     Ok(())
 }

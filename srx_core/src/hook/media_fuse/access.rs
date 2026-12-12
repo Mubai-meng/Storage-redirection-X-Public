@@ -12,8 +12,16 @@ use super::resolve::{
 };
 use super::{ANDROID_APP_UID_START, SQLITE_SHM_MIN_SIZE};
 use crate::config::SettingsHub;
+use crate::logging::should_log_sample;
 use crate::platform::{self, paths};
 use crate::redirect::policy;
+use std::sync::atomic::AtomicU64;
+
+const ACCESS_LOG_STEP: u64 = 64;
+static OWNER_ACCESS_LOG_COUNT: AtomicU64 = AtomicU64::new(0);
+static PRIVATE_ACCESS_LOG_COUNT: AtomicU64 = AtomicU64::new(0);
+static BACKEND_ACCESS_LOG_COUNT: AtomicU64 = AtomicU64::new(0);
+static FORCE_USERSPACE_LOG_COUNT: AtomicU64 = AtomicU64::new(0);
 
 pub fn should_allow_private_owner_sqlite_access(path: &str, caller_uid: i32) -> bool {
     let caller_package = current_thread_caller_package_for_uid(caller_uid);
@@ -95,12 +103,14 @@ pub fn should_allow_private_owner_sqlite_access_for_caller(
             caller_uid,
             std::slice::from_ref(&owner_package),
         );
-        log::debug!(
-            "allow media fuse owner sqlite caller_uid={} owner={} path={}",
-            caller_uid,
-            owner_package,
-            normalized_path
-        );
+        if should_log_sample(log::Level::Debug, &OWNER_ACCESS_LOG_COUNT, ACCESS_LOG_STEP) {
+            log::debug!(
+                "allow media fuse owner sqlite caller_uid={} owner={} path={}",
+                caller_uid,
+                owner_package,
+                normalized_path
+            );
+        }
         return true;
     }
 
@@ -128,14 +138,16 @@ pub fn should_allow_private_owner_sqlite_access_for_caller(
         &caller_packages,
     );
 
-    log::debug!(
-        "allow media fuse private owner sqlite caller_uid={} caller={:?} owner={} owner_uid={} path={}",
-        caller_uid,
-        caller_packages,
-        owner_package,
-        owner_uid,
-        normalized_path
-    );
+    if should_log_sample(log::Level::Debug, &PRIVATE_ACCESS_LOG_COUNT, ACCESS_LOG_STEP) {
+        log::debug!(
+            "allow media fuse private owner sqlite caller_uid={} caller={:?} owner={} owner_uid={} path={}",
+            caller_uid,
+            caller_packages,
+            owner_package,
+            owner_uid,
+            normalized_path
+        );
+    }
     true
 }
 
@@ -151,24 +163,28 @@ pub fn should_allow_private_owner_sqlite_owner_backend(path: &str) -> Option<i32
         if platform::user_id_from_uid(owner_uid) != user_id {
             return None;
         }
-        log::debug!(
-            "allow media fuse private owner sqlite backend owner={} owner_uid={} path={}",
-            owner_package,
-            owner_uid,
-            normalized_path
-        );
+        if should_log_sample(log::Level::Debug, &BACKEND_ACCESS_LOG_COUNT, ACCESS_LOG_STEP) {
+            log::debug!(
+                "allow media fuse private owner sqlite backend owner={} owner_uid={} path={}",
+                owner_package,
+                owner_uid,
+                normalized_path
+            );
+        }
         return Some(owner_uid);
     }
 
     let synthetic_owner_uid = user_id
         .saturating_mul(platform::ANDROID_USER_ID_OFFSET)
         .saturating_add(ANDROID_APP_UID_START);
-    log::debug!(
-        "allow media fuse private owner sqlite backend owner={} synthetic_uid={} path={}",
-        owner_package,
-        synthetic_owner_uid,
-        normalized_path
-    );
+    if should_log_sample(log::Level::Debug, &BACKEND_ACCESS_LOG_COUNT, ACCESS_LOG_STEP) {
+        log::debug!(
+            "allow media fuse private owner sqlite backend owner={} synthetic_uid={} path={}",
+            owner_package,
+            synthetic_owner_uid,
+            normalized_path
+        );
+    }
     Some(synthetic_owner_uid)
 }
 
@@ -179,12 +195,14 @@ pub fn should_force_userspace_for_private_owner_sqlite_path(path: &str) -> bool 
     };
 
     if should_force_private_owner_sqlite_for_owner(&owner_package, user_id) {
-        log::info!(
-            "force media fuse userspace for private owner sqlite owner={} user_id={} path={}",
-            owner_package,
-            user_id,
-            normalized_path
-        );
+        if should_log_sample(log::Level::Info, &FORCE_USERSPACE_LOG_COUNT, ACCESS_LOG_STEP) {
+            log::info!(
+                "force media fuse userspace for private owner sqlite owner={} user_id={} path={}",
+                owner_package,
+                user_id,
+                normalized_path
+            );
+        }
         return true;
     }
 
@@ -201,13 +219,15 @@ pub fn should_force_userspace_for_private_owner_sqlite_path(path: &str) -> bool 
     ) {
         return false;
     }
-    log::info!(
-        "force media fuse userspace for private owner sqlite caller_uid={} owner={} user_id={} path={}",
-        caller_uid,
-        owner_package,
-        user_id,
-        normalized_path
-    );
+    if should_log_sample(log::Level::Info, &FORCE_USERSPACE_LOG_COUNT, ACCESS_LOG_STEP) {
+        log::info!(
+            "force media fuse userspace for private owner sqlite caller_uid={} owner={} user_id={} path={}",
+            caller_uid,
+            owner_package,
+            user_id,
+            normalized_path
+        );
+    }
     true
 }
 

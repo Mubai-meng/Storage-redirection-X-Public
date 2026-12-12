@@ -98,10 +98,12 @@ fun LogsPage(onBack: () -> Unit, bottomInnerPadding: Dp = 0.dp) {
         scope.launch {
             val success = withContext(Dispatchers.IO) {
                 try {
-                    context.contentResolver.openOutputStream(uri, "w")?.use { stream ->
-                        stream.write(logLines.joinToString("\n").toByteArray(Charsets.UTF_8))
-                    }
+                    val content = logRepo.export() ?: return@withContext false
+                    val stream = context.contentResolver.openOutputStream(uri, "w") ?: return@withContext false
+                    stream.use { it.write(content.toByteArray(Charsets.UTF_8)) }
                     true
+                } catch (error: kotlinx.coroutines.CancellationException) {
+                    throw error
                 } catch (_: Exception) {
                     false
                 }

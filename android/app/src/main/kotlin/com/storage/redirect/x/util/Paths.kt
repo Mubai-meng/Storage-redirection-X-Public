@@ -14,6 +14,9 @@ object Paths {
     const val APPS_CONFIG_BACKUP_FILE = "$BACKUP_DIR/apps_config_backup.json"
     const val LOGS_DIR = "$MODULE_DIR/logs"
     const val RUNNING_LOG = "$LOGS_DIR/running.log"
+    const val RUNNING_LOG_SEGMENT_COUNT = 6
+    val runningLogFiles: List<String> =
+        (RUNNING_LOG_SEGMENT_COUNT - 1 downTo 1).map { "$RUNNING_LOG.$it" } + RUNNING_LOG
 
     fun appConfigFile(packageName: String): String = "$APPS_CONFIG_DIR/$packageName.json"
     fun sharedAppConfigFile(packageName: String): String = "$SHARED_APPS_CONFIG_DIR/$packageName.json"

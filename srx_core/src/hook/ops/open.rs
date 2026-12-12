@@ -9,6 +9,16 @@ use libc::{AT_FDCWD, c_char, c_int, c_void, mode_t};
 use std::borrow::Cow;
 use std::ffi::CString;
 
+use std::sync::atomic::AtomicU64;
+
+const WRITE_SUCCESS_LOG_STEP: u64 = 64;
+static WRITE_OPEN_SUCCESS_COUNT: AtomicU64 = AtomicU64::new(0);
+static WRITE_BACKEND_SUCCESS_COUNT: AtomicU64 = AtomicU64::new(0);
+
+fn should_log_write_result(result: c_int, counter: &AtomicU64) -> bool {
+    log::log_enabled!(log::Level::Info)
+        && (result < 0 || should_log_sample(log::Level::Info, counter, WRITE_SUCCESS_LOG_STEP))
+}
 #[repr(C)]
 pub struct OpenHow {
     pub flags: u64,
@@ -105,17 +115,19 @@ where
     } else {
         0
     };
-    log::info!(
-        "write op={} backend retry from={} to={} backend={} ret={} errno={} retry_ret={} retry_errno={}",
-        op_name,
-        from_path,
-        redirected_path,
-        backend_path,
-        initial_result,
-        initial_errno,
-        retry_result,
-        retry_errno
-    );
+    if should_log_write_result(retry_result, &WRITE_BACKEND_SUCCESS_COUNT) {
+        log::info!(
+            "write op={} backend retry from={} to={} backend={} ret={} errno={} retry_ret={} retry_errno={}",
+            op_name,
+            from_path,
+            redirected_path,
+            backend_path,
+            initial_result,
+            initial_errno,
+            retry_result,
+            retry_errno
+        );
+    }
 
     if retry_result >= 0 {
         return retry_result;
@@ -191,7 +203,10 @@ pub unsafe extern "C" fn hooked_open(pathname: *const c_char, flags: c_int, mode
                 call_open(pathname, flags, mode)
             };
             let error_no = if result < 0 { *libc::__errno() } else { 0 };
-            if is_redirected && monitor::has_write_intent_flags(flags) {
+            if is_redirected
+                && monitor::has_write_intent_flags(flags)
+                && should_log_write_result(result, &WRITE_OPEN_SUCCESS_COUNT)
+            {
                 log::info!(
                     "write op=open from={} to={} ret={} errno={}",
                     path_text,
@@ -375,7 +390,10 @@ where
         0
     };
 
-    if is_redirected && monitor::has_write_intent_flags(flags) {
+    if is_redirected
+        && monitor::has_write_intent_flags(flags)
+        && should_log_write_result(result, &WRITE_OPEN_SUCCESS_COUNT)
+    {
         log::info!(
             "write op={} from={} to={} ret={} errno={}",
             op_name,

@@ -3,9 +3,10 @@ use libc::{
     sockaddr, sockaddr_un, socket,
 };
 use log::{Level as LogLevel, LevelFilter, Log, Metadata, Record};
+use std::borrow::Cow;
 use std::ffi::CString;
 use std::mem;
-use std::sync::atomic::{AtomicI32, Ordering};
+use std::sync::atomic::{AtomicI32, AtomicU64, Ordering};
 use std::sync::{Once, OnceLock};
 
 const LOG_LEVEL_VERBOSE: i32 = 0;
@@ -168,30 +169,28 @@ impl Log for LogAdapter {
 }
 
 // 默认通道补 Rs 前缀，其余通道保持原样
-fn format_record_message(level: Level, tag: &str, message: &str) -> String {
-    if message.is_empty() {
-        return String::new();
+fn format_record_message<'a>(level: Level, tag: &str, message: &'a str) -> Cow<'a, str> {
+    if !message.is_empty() && tag == DEFAULT_LOG_TAG {
+        return Cow::Owned(format!("[Rs{}] {}", level_to_text(level), message));
     }
-    if tag == DEFAULT_LOG_TAG {
-        return format!("[Rs{}] {}", level_to_text(level), message);
-    }
-    message.to_string()
+    Cow::Borrowed(message)
 }
 
 // 日志只保留路径归属与扩展名，避免泄露用户文件名
-fn redact_sensitive_paths(message: &str) -> String {
+fn redact_sensitive_paths(message: &str) -> Cow<'_, str> {
+    let ranges = find_android_path_ranges(message);
+    if ranges.is_empty() {
+        return Cow::Borrowed(message);
+    }
     let mut output = String::with_capacity(message.len());
     let mut cursor = 0;
-    for (start, end) in find_android_path_ranges(message) {
+    for (start, end) in ranges {
         output.push_str(&message[cursor..start]);
         output.push_str(&redact_android_path(&message[start..end]));
         cursor = end;
     }
-    if cursor == 0 {
-        return message.to_string();
-    }
     output.push_str(&message[cursor..]);
-    output
+    Cow::Owned(output)
 }
 
 fn find_android_path_ranges(message: &str) -> Vec<(usize, usize)> {
@@ -288,8 +287,16 @@ pub fn is_level_enabled(level: Level) -> bool {
     (level as i32) >= CURRENT_LOG_LEVEL
 }
 
+pub(crate) fn should_log_sample(level: LogLevel, counter: &AtomicU64, step: u64) -> bool {
+    if !log::log_enabled!(level) {
+        return false;
+    }
+    let count = counter.fetch_add(1, Ordering::Relaxed).wrapping_add(1);
+    count == 1 || count.is_multiple_of(step)
+}
+
 pub fn write_log(level: Level, tag: &str, message: &str) {
-    if tag.is_empty() || message.is_empty() {
+    if !is_level_enabled(level) || tag.is_empty() || message.is_empty() {
         return;
     }
 
@@ -338,18 +345,20 @@ fn should_write_android_log(level: Level) -> bool {
     matches!(level, Level::Warn | Level::Error)
 }
 
-fn sanitize_transport_message(message: &str) -> String {
+fn sanitize_transport_message(message: &str) -> Cow<'_, str> {
     if !message.contains(['\n', '\r', '\t']) {
-        return message.to_string();
+        return Cow::Borrowed(message);
     }
 
-    message
-        .chars()
-        .map(|ch| match ch {
-            '\n' | '\r' | '\t' => ' ',
-            _ => ch,
-        })
-        .collect()
+    Cow::Owned(
+        message
+            .chars()
+            .map(|ch| match ch {
+                '\n' | '\r' | '\t' => ' ',
+                _ => ch,
+            })
+            .collect(),
+    )
 }
 
 fn map_log_level(level: LogLevel) -> Level {

@@ -10,6 +10,7 @@
 #include <sys/mman.h>
 #include <unistd.h>
 
+#include <atomic>
 #include <mutex>
 #include <string>
 #include <string_view>
@@ -27,6 +28,7 @@ namespace {
 
 std::mutex g_hook_mutex;
 std::unordered_map<void *, void *> g_hook_stubs;
+std::atomic<uint64_t> g_passthrough_log_count{0};
 
 struct SrxFuseFileInfo {
   int flags;
@@ -92,9 +94,13 @@ bool ShouldDisableFusePassthroughForFd(int fd, const char *source) {
   if (!ShouldForceUserspacePrivateOwnerSqlite(path))
     return false;
   PreparePrivateOwnerSqliteSidecar(path);
-  __android_log_print(ANDROID_LOG_INFO, "StorageRedirect",
-                      "[RsInfo] disable fuse passthrough source=%s fd=%d path=%s",
-                      source == nullptr ? "unknown" : source, fd, path.c_str());
+  const auto log_count =
+      g_passthrough_log_count.fetch_add(1, std::memory_order_relaxed) + 1;
+  if (log_count == 1 || log_count % 64 == 0) {
+    __android_log_print(ANDROID_LOG_INFO, "StorageRedirect",
+                        "[RsInfo] disable fuse passthrough source=%s fd=%d path=%s",
+                        source == nullptr ? "unknown" : source, fd, path.c_str());
+  }
   return true;
 }
 

@@ -4,19 +4,23 @@ mod monitor_query;
 mod rolling;
 mod transport;
 
-use libc::{c_void, recv};
+use libc::{c_void, recvfrom, sockaddr, sockaddr_un};
 use rolling::RollingLog;
 use std::fs;
-use std::io::{self, Write};
+use std::io::{self, BufWriter, Write};
 use std::mem;
+use std::os::fd::AsRawFd;
 use std::path::Path;
-use transport::{ClientSocket, bind_log_socket};
+use std::time::{Duration, Instant};
+use transport::{ClientSocket, bind_log_socket, reply_control, wait_readable};
 
 const LOGS_DIR: &str = "/data/adb/modules/storage.redirect.x/logs";
 const RUNNING_LOG: &str = "/data/adb/modules/storage.redirect.x/logs/running.log";
 const STATS_FILE: &str = "/data/adb/modules/storage.redirect.x/stats";
 const MAX_RUNNING_LINES: usize = 30_000;
 const RECV_BUFFER_SIZE: usize = 8192;
+const LOG_FLUSH_INTERVAL: Duration = Duration::from_secs(1);
+const STATS_FLUSH_INTERVAL: Duration = Duration::from_secs(2);
 
 const TAG_STATS: &str = "Stats";
 const TAG_CONTROL: &str = "Control";
@@ -54,9 +58,11 @@ fn main() {
             )
         }
         Some("control") => run_control(arg),
+        Some("running-tail") => run_log_query(arg, false),
+        Some("running-export") => run_log_query(None, true),
         Some(_) => Err(io::Error::new(
             io::ErrorKind::InvalidInput,
-            "usage: srx_logd [monitor-query | control <command>]",
+            "usage: srx_logd [monitor-query | running-tail [lines] | running-export | control <command>]",
         )),
     };
     if let Err(error) = result {
@@ -72,14 +78,49 @@ fn run_daemon() -> io::Result<()> {
     let mut buffer = [0u8; RECV_BUFFER_SIZE];
 
     loop {
-        let size = unsafe { recv(fd, buffer.as_mut_ptr() as *mut c_void, buffer.len(), 0) };
-        if size <= 0 {
-            continue;
+        state.flush_due()?;
+        match wait_readable(fd.as_raw_fd(), state.poll_timeout_ms()) {
+            Ok(false) => continue,
+            Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
+            Err(error) => return Err(error),
+            Ok(true) => {}
+        }
+        let mut sender: sockaddr_un = unsafe { mem::zeroed() };
+        let mut sender_len = mem::size_of_val(&sender) as libc::socklen_t;
+        let size = unsafe {
+            recvfrom(
+                fd.as_raw_fd(),
+                buffer.as_mut_ptr() as *mut c_void,
+                buffer.len(),
+                0,
+                &mut sender as *mut _ as *mut sockaddr,
+                &mut sender_len,
+            )
+        };
+        if size < 0 {
+            let error = io::Error::last_os_error();
+            if matches!(
+                error.kind(),
+                io::ErrorKind::Interrupted | io::ErrorKind::WouldBlock
+            ) {
+                continue;
+            }
+            return Err(error);
         }
         let Ok(text) = std::str::from_utf8(&buffer[..size as usize]) else {
             continue;
         };
-        state.handle(text);
+        let result = state.handle(text);
+        if parse_packet(text).is_some_and(|(_, tag, _)| tag == TAG_CONTROL) {
+            if let Err(error) = reply_control(fd.as_raw_fd(), &sender, sender_len, &result) {
+                let _ = writeln!(io::stderr(), "srx_logd: control reply failed: {error}");
+            }
+            if let Err(error) = result {
+                let _ = writeln!(io::stderr(), "srx_logd: control failed: {error}");
+            }
+        } else {
+            result?;
+        }
     }
 }
 
@@ -119,38 +160,97 @@ fn run_control(command: Option<String>) -> io::Result<()> {
     if command == CONTROL_CLEAR_ALL {
         monitor_query::clear(Path::new("/data/adb/modules/storage.redirect.x"))?;
     }
-    let Some(socket) = ClientSocket::new() else {
-        return Err(io::Error::last_os_error());
+    request_control(&command)
+}
+
+fn request_control(command: &str) -> io::Result<()> {
+    let socket = ClientSocket::new()?;
+    socket.send('I', TAG_CONTROL, command)?;
+    socket.wait_ack()
+}
+
+fn run_log_query(line_count: Option<String>, export_all: bool) -> io::Result<()> {
+    let tail_lines = if export_all {
+        None
+    } else {
+        let count = match line_count {
+            Some(value) => value.parse::<usize>().map_err(|_| {
+                io::Error::new(io::ErrorKind::InvalidInput, "invalid log line count")
+            })?,
+            None => 500,
+        };
+        Some(count.clamp(1, 500))
     };
-    socket.send('I', TAG_CONTROL, &command)
+    request_control(CONTROL_FLUSH_ALL)?;
+    let mut output = BufWriter::new(io::stdout().lock());
+    rolling::write_logs(Path::new(RUNNING_LOG), tail_lines, &mut output)?;
+    output.flush()
 }
 
 struct LogState {
     running: RollingLog,
     stats_total: i64,
+    log_flush_deadline: Option<Instant>,
+    stats_flush_deadline: Option<Instant>,
 }
 
 impl LogState {
     fn new() -> io::Result<Self> {
         Ok(Self {
             running: RollingLog::open(RUNNING_LOG, MAX_RUNNING_LINES)?,
-            stats_total: read_stats_total(),
+            stats_total: read_stats_total()?,
+            log_flush_deadline: None,
+            stats_flush_deadline: None,
         })
     }
 
-    fn handle(&mut self, packet: &str) {
+    fn handle(&mut self, packet: &str) -> io::Result<()> {
         let Some((level, tag, message)) = parse_packet(packet) else {
-            return;
+            return Ok(());
         };
 
         match tag {
             TAG_STATS => self.handle_stats(message),
-            TAG_CONTROL => self.handle_control(message),
+            TAG_CONTROL => return self.handle_control(message),
             _ => {
                 let line = format_running_line(level, tag, message);
-                self.running.append(&line);
+                self.running.append(&line)?;
+                if self.running.has_pending() {
+                    self.log_flush_deadline
+                        .get_or_insert_with(|| Instant::now() + LOG_FLUSH_INTERVAL);
+                } else {
+                    self.log_flush_deadline = None;
+                }
             }
         }
+        Ok(())
+    }
+
+    fn poll_timeout_ms(&self) -> i32 {
+        let deadline = self.log_flush_deadline
+            .into_iter()
+            .chain(self.stats_flush_deadline)
+            .min();
+        let Some(deadline) = deadline else {
+            return -1;
+        };
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        if remaining.is_zero() {
+            return 0;
+        }
+        remaining.as_millis().max(1).min(i32::MAX as u128) as i32
+    }
+
+    fn flush_due(&mut self) -> io::Result<()> {
+        let now = Instant::now();
+        if self.log_flush_deadline.is_some_and(|deadline| deadline <= now) {
+            self.running.flush()?;
+            self.log_flush_deadline = None;
+        }
+        if self.stats_flush_deadline.is_some_and(|deadline| deadline <= now) {
+            self.flush_stats()?;
+        }
+        Ok(())
     }
 
     fn handle_stats(&mut self, message: &str) {
@@ -165,33 +265,74 @@ impl LogState {
         }
 
         self.stats_total = self.stats_total.saturating_add(delta);
-        self.flush_stats();
+        self.stats_flush_deadline
+            .get_or_insert_with(|| Instant::now() + STATS_FLUSH_INTERVAL);
     }
 
-    fn handle_control(&mut self, message: &str) {
+    fn handle_control(&mut self, message: &str) -> io::Result<()> {
         match message {
-            CONTROL_CLEAR_ALL | CONTROL_CLEAR_RUNNING => self.clear_all(),
+            CONTROL_CLEAR_ALL | CONTROL_CLEAR_RUNNING => {
+                self.running.clear()?;
+                self.log_flush_deadline = None;
+                Ok(())
+            }
             CONTROL_FLUSH_ALL => self.flush_all(),
-            _ => {}
+            _ => Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "unknown log control command",
+            )),
         }
     }
 
-    fn clear_all(&mut self) {
-        self.running.clear();
+    fn flush_all(&mut self) -> io::Result<()> {
+        let running_result = self.running.flush();
+        if running_result.is_ok() {
+            self.log_flush_deadline = None;
+        }
+        let stats_result = self.flush_stats();
+        running_result.and(stats_result)
     }
 
-    fn flush_all(&mut self) {
-        self.running.flush();
-    }
-
-    fn flush_stats(&mut self) {
-        let _ = fs::write(STATS_FILE, format!("{}\n", self.stats_total));
+    fn flush_stats(&mut self) -> io::Result<()> {
+        if self.stats_flush_deadline.is_none() {
+            return Ok(());
+        }
+        let path = match fs::canonicalize(STATS_FILE) {
+            Ok(path) => path,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {
+                match fs::symlink_metadata(STATS_FILE) {
+                    Ok(_) => return Err(error),
+                    Err(metadata_error) if metadata_error.kind() == io::ErrorKind::NotFound => {
+                        STATS_FILE.into()
+                    }
+                    Err(metadata_error) => return Err(metadata_error),
+                }
+            }
+            Err(error) => return Err(error),
+        };
+        let temp_path = path.with_extension("tmp");
+        let file = fs::OpenOptions::new()
+            .create(true)
+            .truncate(true)
+            .write(true)
+            .open(&temp_path)?;
+        match fs::metadata(&path) {
+            Ok(metadata) => file.set_permissions(metadata.permissions())?,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+            Err(error) => return Err(error),
+        }
+        writeln!(&file, "{}", self.stats_total)?;
+        fs::rename(temp_path, path)?;
+        self.stats_flush_deadline = None;
+        Ok(())
     }
 }
 
 impl Drop for LogState {
     fn drop(&mut self) {
-        self.running.flush();
+        if let Err(error) = self.flush_all() {
+            let _ = writeln!(io::stderr(), "srx_logd: final flush failed: {error}");
+        }
     }
 }
 
@@ -254,9 +395,20 @@ fn timestamp_text() -> String {
     String::from_utf8_lossy(&buffer[..written]).to_string()
 }
 
-fn read_stats_total() -> i64 {
-    fs::read_to_string(STATS_FILE)
-        .ok()
-        .and_then(|text| text.trim().parse::<i64>().ok())
-        .unwrap_or(0)
+fn read_stats_total() -> io::Result<i64> {
+    let text = match fs::read_to_string(STATS_FILE) {
+        Ok(text) => text,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(0),
+        Err(error) => return Err(error),
+    };
+    if text.trim().is_empty() {
+        return Ok(0);
+    }
+    match text.trim().parse::<i64>() {
+        Ok(total) if total >= 0 => Ok(total),
+        _ => Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "invalid redirect statistics total",
+        )),
+    }
 }

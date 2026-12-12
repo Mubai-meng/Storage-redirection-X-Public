@@ -3,38 +3,55 @@ package com.storage.redirect.x.data.repository
 import com.storage.redirect.x.data.service.RootService
 import com.storage.redirect.x.util.Paths
 
-// 日志仓库：读取/清空运行日志
 class LogRepository {
 
-    // 文件修改时间缓存
-    private val lastModificationTimes = mutableMapOf<String, Long>()
+    private var lastFileSignature: String? = null
 
     suspend fun load(lineCount: Int): String? {
         if (!RootService.isRootAvailable()) return null
         val result = RootService.runCommand(
-            "tail -n $lineCount ${Paths.RUNNING_LOG} 2>/dev/null"
+            logCommand("running-tail ${lineCount.coerceIn(1, 500)}"),
+            timeoutMillis = 30_000L,
+            isCancellable = true,
+        )
+        return if (result.isSuccess) result.stdout else null
+    }
+
+    suspend fun export(): String? {
+        if (!RootService.isRootAvailable()) return null
+        val result = RootService.runCommand(
+            logCommand("running-export"),
+            timeoutMillis = 30_000L,
+            isCancellable = true,
         )
         return if (result.isSuccess) result.stdout else null
     }
 
     suspend fun clear(): Boolean {
         if (!RootService.isRootAvailable()) return false
-        return RootService.runCommand(
-            "for binary in ${Paths.MODULE_DIR}/bin/*/srx_logd; do " +
-                "[ -x \"\$binary\" ] || continue; " +
-                "\"\$binary\" control clear-running || exit \$?; " +
-                ": > ${Paths.RUNNING_LOG}; exit \$?; done; exit 1"
-        ).isSuccess
+        val result = RootService.runCommand(logCommand("control clear-running"))
+        if (result.isSuccess) lastFileSignature = null
+        return result.isSuccess
     }
 
-    // 检查日志文件是否发生变化（用于自动刷新）
     suspend fun hasLogFileChanged(): Boolean {
-        val path = Paths.RUNNING_LOG
-        val result = RootService.runCommand("stat -c %Y $path 2>/dev/null")
-        val modTime = result.stdout.trim().toLongOrNull() ?: return false
-        val lastModTime = lastModificationTimes[path]
-        if (lastModTime != null && modTime <= lastModTime) return false
-        lastModificationTimes[path] = modTime
+        val files = Paths.runningLogFiles.joinToString(" ") { "'${it}'" }
+        val result = RootService.runCommand(
+            "for file in $files; do " +
+                "if [ -e \"\$file\" ]; then " +
+                "stat -c '%n:%i:%s:%y' \"\$file\" || exit \$?; fi; done",
+            timeoutMillis = 30_000L,
+            isCancellable = true,
+        )
+        if (!result.isSuccess) return false
+        val signature = result.stdout
+        if (signature == lastFileSignature) return false
+        lastFileSignature = signature
         return true
     }
+
+    private fun logCommand(arguments: String): String =
+        "for binary in ${Paths.MODULE_DIR}/bin/*/srx_logd; do " +
+            "[ -x \"\$binary\" ] || continue; " +
+            "\"\$binary\" $arguments; exit \$?; done; exit 1"
 }

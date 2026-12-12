@@ -487,7 +487,8 @@ public final class FileMonitorHooks extends Hooker {
   }
 
   private void emit(int uid, String input, String operation, int status) {
-    if (!isEnabled || uid < 0 || uid / 100000 != 0 || uid == 1000)
+    if (!isEnabled || operation.equals("open") || operation.equals("media_open")
+        || uid < 0 || uid / 100000 != 0 || uid == 1000)
       return;
     String path = MonitorProtocol.storagePath(input);
     if (path == null) return;

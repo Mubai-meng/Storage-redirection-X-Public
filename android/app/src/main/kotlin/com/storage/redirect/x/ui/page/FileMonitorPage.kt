@@ -156,7 +156,7 @@ fun FileMonitorPage(
         }
     }
 
-    val actionTypes = listOf(MonitorActionType.OPEN, MonitorActionType.CREATE, MonitorActionType.UPDATE,
+    val actionTypes = listOf(MonitorActionType.CREATE, MonitorActionType.UPDATE,
         MonitorActionType.DELETE, MonitorActionType.RENAME)
     val filterLabels = listOf(stringResource(R.string.monitor_all)) + actionTypes.map { monitorActionLabel(it) }
 

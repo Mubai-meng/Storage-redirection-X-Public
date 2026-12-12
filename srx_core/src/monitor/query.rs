@@ -163,7 +163,7 @@ impl Drop for Prepared<'_> {
 pub fn rows(path: &Path, before: i64, after: i64, limit: usize) -> io::Result<Vec<Value>> {
     let api = Api::load()?;
     let connection = Connection::open(&api, path, 1)?;
-    let stmt=connection.statement(c"SELECT id,timestamp,uid,pid,writer,package,path,func,status,flags FROM records WHERE (?1=0 OR id<?1) AND id>?2 AND uid>=0 AND uid<100000 AND uid!=1000 AND (path='/storage/emulated/0' OR path LIKE '/storage/emulated/0/%') ORDER BY id DESC LIMIT ?3")?;
+    let stmt=connection.statement(c"SELECT id,timestamp,uid,pid,writer,package,path,func,status,flags FROM records WHERE (?1=0 OR id<?1) AND id>?2 AND uid>=0 AND uid<100000 AND uid!=1000 AND (path='/storage/emulated/0' OR path LIKE '/storage/emulated/0/%') AND func NOT IN ('open','media_open') ORDER BY id DESC LIMIT ?3")?;
     stmt.bind(1, before)?;
     stmt.bind(2, after)?;
     stmt.bind(3, limit as i64)?;

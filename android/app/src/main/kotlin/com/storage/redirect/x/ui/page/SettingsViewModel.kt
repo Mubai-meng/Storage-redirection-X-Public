@@ -124,8 +124,7 @@ class SettingsViewModel(
             val previous = _uiState.value.isFuseFixerEnabled
             _uiState.update { it.copy(isFuseFixerEnabled = isEnabled, isWorking = true) }
             val redirectApps = configRepo.load(0).redirectApps
-            val isSaved = configRepo.setFuseFixerEnabled(isEnabled)
-            if (isSaved) {
+            val isSaved = configRepo.setFuseFixerEnabled(isEnabled) {
                 RootService.restartMediaProvider(redirectApps)
             }
             _uiState.update {

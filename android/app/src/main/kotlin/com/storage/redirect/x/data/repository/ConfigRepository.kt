@@ -9,7 +9,11 @@ import com.storage.redirect.x.data.service.MonitorService
 import com.storage.redirect.x.data.service.RootService
 import com.storage.redirect.x.util.Logger
 import com.storage.redirect.x.util.Paths
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.sync.Mutex
@@ -24,14 +28,14 @@ class ConfigRepository {
     private val gson = GsonBuilder().setPrettyPrinting().create()
 
     // 加载完整配置
-    suspend fun load(userId: Int): RedirectConfig {
+    suspend fun load(userId: Int): RedirectConfig = withContext(Dispatchers.IO) {
         Logger.debug("Load config: userId=$userId")
         val globalConfig = readGlobalConfig()
         val appConfigs = readAllAppConfigs(userId)
         val redirectApps = appConfigs.filter { it.isEnabled }.map { it.packageName }
 
         Logger.debug("Load config done: redirected=${redirectApps.size}, total=${appConfigs.size}")
-        return RedirectConfig(
+        RedirectConfig(
             userId = userId,
             isFileMonitorEnabled = globalConfig.isFileMonitorEnabled,
             isFuseFixerEnabled = globalConfig.isFuseFixerEnabled,
@@ -40,7 +44,7 @@ class ConfigRepository {
         )
     }
 
-    suspend fun loadPackages(userId: Int, packageNames: Collection<String>): RedirectConfig {
+    suspend fun loadPackages(userId: Int, packageNames: Collection<String>): RedirectConfig = withContext(Dispatchers.IO) {
         val targetPackages = packageNames.asSequence()
             .map { it.trim() }
             .filter { it.isNotEmpty() }
@@ -49,7 +53,7 @@ class ConfigRepository {
         val globalConfig = readGlobalConfig()
         val appConfigs = targetPackages.mapNotNull { readAppConfig(it, userId) }
         val redirectApps = appConfigs.filter { it.isEnabled }.map { it.packageName }
-        return RedirectConfig(
+        RedirectConfig(
             userId = userId,
             isFileMonitorEnabled = globalConfig.isFileMonitorEnabled,
             isFuseFixerEnabled = globalConfig.isFuseFixerEnabled,
@@ -112,9 +116,12 @@ class ConfigRepository {
             true
         }
 
-    suspend fun setFuseFixerEnabled(isEnabled: Boolean): Boolean =
+    suspend fun setFuseFixerEnabled(
+        isEnabled: Boolean,
+        onPersisted: (suspend () -> Unit)? = null,
+    ): Boolean =
         withContext(Dispatchers.IO) {
-            writeGlobalConfig(isFuseFixerEnabled = isEnabled)
+            writeGlobalConfig(isFuseFixerEnabled = isEnabled, onPersisted = onPersisted)
         }
 
     suspend fun readFuseFixerEnabled(): Boolean = readGlobalConfig().isFuseFixerEnabled
@@ -123,8 +130,17 @@ class ConfigRepository {
     suspend fun deleteAppConfigs(userId: Int, packageNames: Collection<String>, backupDir: String): Boolean =
         withContext(Dispatchers.IO) {
             for (packageName in packageNames.toSortedSet()) {
-                val path = Paths.appConfigFile(packageName)
-                val content = RootService.readFile(path) ?: return@withContext false
+                if (!deleteAppConfig(userId, packageName, backupDir)) return@withContext false
+            }
+            RootService.forceStopPackages(packageNames)
+            true
+        }
+
+    private suspend fun deleteAppConfig(userId: Int, packageName: String, backupDir: String): Boolean {
+        val isDeleted = appWriteMutex.withLock {
+            currentCoroutineContext().ensureActive()
+            withContext(NonCancellable + Dispatchers.IO) {
+                val content = RootService.readFile(Paths.appConfigFile(packageName)) ?: return@withContext false
                 val json = try {
                     JsonParser.parseString(content).asJsonObject
                 } catch (e: Exception) {
@@ -132,16 +148,14 @@ class ConfigRepository {
                     return@withContext false
                 }
                 val users = json.getAsJsonObject("users") ?: return@withContext false
-                if (users.remove(userId.toString()) == null) continue
-                if (users.size() == 0) {
-                    if (!archiveAppConfigFiles(packageName, backupDir)) return@withContext false
-                    continue
-                }
-                if (!writeAppConfigJson(packageName, json)) return@withContext false
+                if (users.remove(userId.toString()) == null) return@withContext true
+                if (users.size() == 0) archiveAppConfigFiles(packageName, backupDir)
+                else writeAppConfigJson(packageName, json)
             }
-            RootService.forceStopPackages(packageNames)
-            true
         }
+        currentCoroutineContext().ensureActive()
+        return isDeleted
+    }
 
     private suspend fun archiveAppConfigFiles(packageName: String, backupDir: String): Boolean {
         val path = Paths.appConfigFile(packageName)
@@ -169,10 +183,10 @@ class ConfigRepository {
         }
 
     // 读取全局配置，字段缺失时走保守默认
-    private suspend fun readGlobalConfig(): GlobalConfig {
+    private suspend fun readGlobalConfig(): GlobalConfig = withContext(Dispatchers.IO) {
         val content = RootService.readFile(Paths.GLOBAL_CONFIG_FILE)
-        if (content.isNullOrBlank()) return GlobalConfig()
-        return try {
+        if (content.isNullOrBlank()) return@withContext GlobalConfig()
+        try {
             val json = JsonParser.parseString(content).asJsonObject
             GlobalConfig(
                 isFileMonitorEnabled = json.get("file_monitor_enabled")?.asBoolean ?: true,
@@ -190,14 +204,16 @@ class ConfigRepository {
         // 一次 awk 遍历全部配置，空目录不触发读取错误
         val result = RootService.runCommand(
             "set -- ${Paths.APPS_CONFIG_DIR}/*.json; [ -f \"\$1\" ] || exit 0; " +
-                "awk 'FNR==1{print \"$FILE_DUMP_MARKER\" FILENAME}{print}' \"\$@\""
+                "awk 'FNR==1{print \"$FILE_DUMP_MARKER\" FILENAME}{print}' \"\$@\"",
+            timeoutMillis = 30_000L,
+            isCancellable = true,
         )
         if (!result.isSuccess || result.stdout.isBlank()) return emptyList()
         return parseAppConfigDump(result.stdout, userId)
     }
 
     // 解析 awk 输出：@@SRX@@<路径> 行作条目分隔，其余为 json 原文
-    private fun parseAppConfigDump(stdout: String, userId: Int): List<AppRedirectConfig> {
+    private suspend fun parseAppConfigDump(stdout: String, userId: Int): List<AppRedirectConfig> {
         val appConfigs = ArrayList<AppRedirectConfig>()
         val content = StringBuilder()
         var packageName: String? = null
@@ -206,7 +222,9 @@ class ConfigRepository {
             parseAppConfigContent(name, content.toString(), userId)?.let { appConfigs.add(it) }
             content.clear()
         }
+        val coroutineContext = currentCoroutineContext()
         for (line in stdout.lineSequence()) {
+            coroutineContext.ensureActive()
             if (line.startsWith(FILE_DUMP_MARKER)) {
                 flush()
                 val fileName = line.removePrefix(FILE_DUMP_MARKER).substringAfterLast('/')
@@ -244,41 +262,49 @@ class ConfigRepository {
         isFileMonitorEnabled: Boolean? = null,
         isFuseFixerEnabled: Boolean? = null,
         retentionSeconds: Long? = null,
+        onPersisted: (suspend () -> Unit)? = null,
     ): Boolean {
-        return globalWriteMutex.withLock {
-            if (!ensureConfigDir()) {
-                return@withLock false
-            }
-            val existing = RootService.readFile(Paths.GLOBAL_CONFIG_FILE)
-            val globalJson = try {
-                updateGlobalConfig(
-                    existing,
-                    isFileMonitorEnabled,
-                    isFuseFixerEnabled,
-                    retentionSeconds,
-                )
-            } catch (error: RuntimeException) {
-                Logger.error("Parse global config failed", error)
-                return@withLock false
-            }
-            val content = gson.toJson(globalJson) + "\n"
-            val temporary = "${Paths.GLOBAL_CONFIG_FILE}.tmp"
-            val isSaved =
-                RootService.writeFile(temporary, content) &&
-                    RootService.runCommand(
-                            "chmod 644 '$temporary' && mv -f '$temporary' '${Paths.GLOBAL_CONFIG_FILE}'"
-                        )
-                        .isSuccess
-            if (isSaved) {
-                mirrorSharedFile(Paths.SHARED_CONFIG_DIR, Paths.SHARED_GLOBAL_CONFIG_FILE, content)
-                if (isFileMonitorEnabled != null || retentionSeconds != null) {
-                    val isApplied = MonitorService.reloadPolicy()
-                    if (!isApplied) return@withLock false
-                    publishMonitorEnabled(globalJson.get("file_monitor_enabled").asBoolean)
+        val isSaved = globalWriteMutex.withLock {
+            currentCoroutineContext().ensureActive()
+            // 已开始的落盘、共享镜像与策略更新必须作为一组完成。
+            withContext(NonCancellable + Dispatchers.IO) {
+                if (!ensureConfigDir()) {
+                    return@withContext false
                 }
+                val existing = RootService.readFile(Paths.GLOBAL_CONFIG_FILE)
+                val globalJson = try {
+                    updateGlobalConfig(
+                        existing,
+                        isFileMonitorEnabled,
+                        isFuseFixerEnabled,
+                        retentionSeconds,
+                    )
+                } catch (error: RuntimeException) {
+                    Logger.error("Parse global config failed", error)
+                    return@withContext false
+                }
+                val content = gson.toJson(globalJson) + "\n"
+                val temporary = "${Paths.GLOBAL_CONFIG_FILE}.tmp"
+                val isWritten =
+                    RootService.writeFile(temporary, content) &&
+                        RootService.runCommand(
+                                "chmod 644 '$temporary' && mv -f '$temporary' '${Paths.GLOBAL_CONFIG_FILE}'"
+                            )
+                            .isSuccess
+                if (isWritten) {
+                    mirrorSharedFile(Paths.SHARED_CONFIG_DIR, Paths.SHARED_GLOBAL_CONFIG_FILE, content)
+                    onPersisted?.invoke()
+                    if (isFileMonitorEnabled != null || retentionSeconds != null) {
+                        val isApplied = MonitorService.reloadPolicy()
+                        if (!isApplied) return@withContext false
+                        publishMonitorEnabled(globalJson.get("file_monitor_enabled").asBoolean)
+                    }
+                }
+                isWritten
             }
-            isSaved
         }
+        currentCoroutineContext().ensureActive()
+        return isSaved
     }
 
     // 确保配置目录存在
@@ -295,28 +321,36 @@ class ConfigRepository {
 
     // 写入单个应用配置，保留其他用户的配置
     private suspend fun writeAppConfigFile(config: AppRedirectConfig, userId: Int): Boolean {
-        val path = Paths.appConfigFile(config.packageName)
+        val isSaved = appWriteMutex.withLock {
+            currentCoroutineContext().ensureActive()
+            withContext(NonCancellable + Dispatchers.IO) {
+                val path = Paths.appConfigFile(config.packageName)
+                val mergedJson = try {
+                    val existing = RootService.readFile(path)
+                    if (!existing.isNullOrBlank()) {
+                        JsonParser.parseString(existing).asJsonObject
+                    } else {
+                        JsonObject()
+                    }
+                } catch (error: CancellationException) {
+                    throw error
+                } catch (_: Exception) {
+                    JsonObject()
+                }
 
-        val mergedJson = try {
-            val existing = RootService.readFile(path)
-            if (!existing.isNullOrBlank()) {
-                JsonParser.parseString(existing).asJsonObject
-            } else {
-                JsonObject()
+                mergedJson.remove("package")
+                mergedJson.remove("enabled")
+                mergedJson.remove("allowed_real_paths")
+
+                val usersObj = mergedJson.getAsJsonObject("users") ?: JsonObject()
+                usersObj.add(userId.toString(), config.toUserJson())
+                mergedJson.add("users", usersObj)
+
+                writeAppConfigJson(config.packageName, mergedJson)
             }
-        } catch (_: Exception) {
-            JsonObject()
         }
-
-        mergedJson.remove("package")
-        mergedJson.remove("enabled")
-        mergedJson.remove("allowed_real_paths")
-
-        val usersObj = mergedJson.getAsJsonObject("users") ?: JsonObject()
-        usersObj.add(userId.toString(), config.toUserJson())
-        mergedJson.add("users", usersObj)
-
-        return writeAppConfigJson(config.packageName, mergedJson)
+        currentCoroutineContext().ensureActive()
+        return isSaved
     }
 
     private suspend fun writeAppConfigJson(packageName: String, json: JsonObject): Boolean {
@@ -385,6 +419,7 @@ class ConfigRepository {
         }
 
         private val globalWriteMutex = Mutex()
+        private val appWriteMutex = Mutex()
         val MONITOR_RETENTION_OPTIONS =
             listOf(3600L, 21600L, 86400L, 259200L, 604800L, 2592000L, 0L)
     }

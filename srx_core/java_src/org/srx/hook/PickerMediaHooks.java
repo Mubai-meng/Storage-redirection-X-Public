@@ -13,6 +13,7 @@ import android.util.Log;
 import java.lang.reflect.Field;
 import java.lang.reflect.InvocationTargetException;
 import java.lang.reflect.Method;
+import java.util.ArrayList;
 import java.util.Collections;
 import java.util.HashSet;
 import java.util.List;
@@ -21,6 +22,7 @@ import java.util.concurrent.atomic.AtomicInteger;
 
 public final class PickerMediaHooks extends Hooker {
   private static final String LOCAL_AUTHORITY = "com.coloros.gallery3d.photopicker";
+  private static final int MAX_QUERY_IDS = 900;
   private static final ThreadLocal<Request> REQUEST = new ThreadLocal<>();
   private static final AtomicInteger FILTER_COUNT = new AtomicInteger();
   private static boolean isInstalled;
@@ -146,18 +148,35 @@ public final class PickerMediaHooks extends Hooker {
     }
 
     private void removeMountedIds(Set<String> missing) {
+      if (missing.isEmpty())
+        return;
       Set<String> volumes = MediaStore.getExternalVolumeNames(context);
       if (volumes.isEmpty())
         return;
-      String selection = "volume_name IN ("
-          + TextUtils.join(",", Collections.nCopies(volumes.size(), "?")) + ")";
+      StringBuilder mountedVolumes = new StringBuilder();
+      for (String volume : volumes) {
+        if (mountedVolumes.length() > 0)
+          mountedVolumes.append(',');
+        DatabaseUtils.appendEscapedSQLString(mountedVolumes, volume);
+      }
+      ArrayList<String> candidates = new ArrayList<>(missing);
       // 直接只读索引，避免照片选择器的 Binder 身份和应用授权影响系统侧可用性判定。
       try (SQLiteDatabase database = SQLiteDatabase.openDatabase(
-               context.getDatabasePath("external.db").getPath(), null, SQLiteDatabase.OPEN_READONLY);
-           Cursor cursor = database.query("files", new String[] {"_id"}, selection,
-               volumes.toArray(new String[0]), null, null, null)) {
-        while (cursor.moveToNext())
-          missing.remove(Long.toString(cursor.getLong(0)));
+               context.getDatabasePath("external.db").getPath(), null, SQLiteDatabase.OPEN_READONLY)) {
+        for (int start = 0; start < candidates.size(); start += MAX_QUERY_IDS) {
+          int end = Math.min(start + MAX_QUERY_IDS, candidates.size());
+          String[] ids = candidates.subList(start, end).toArray(new String[0]);
+          String selection = "_id IN ("
+              + TextUtils.join(",", Collections.nCopies(ids.length, "?"))
+              + ") AND volume_name IN (" + mountedVolumes + ")";
+          try (Cursor cursor = database.query("files", new String[] {"_id"}, selection,
+                   ids, null, null, null)) {
+            while (cursor.moveToNext())
+              missing.remove(Long.toString(cursor.getLong(0)));
+          }
+          if (missing.isEmpty())
+            return;
+        }
       }
     }
   }

@@ -2,7 +2,7 @@ package org.srx.hook;
 
 import android.database.AbstractCursor;
 import android.database.Cursor;
-import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Locale;
 
 final class FilteringCursor extends AbstractCursor {
@@ -49,25 +49,28 @@ final class FilteringCursor extends AbstractCursor {
     Hooker.logCursor("wrap", base, pathColumn, count, count, callerUid);
     if (count <= 0)
       return base;
-    // 精确单条目查询供 Provider 内部 isPending 等流程使用，隐藏会让调用方误判该行不存在
-    boolean hideOpaqueRows = !preserveMissingTargets && isAnyPublicMediaRootHidden(callerUid);
-    if (pathColumn < 0 && relativePathColumn < 0 && bucketIdColumn < 0 &&
-        hideOpaqueRows) {
-      Hooker.logFilter("filter_opaque", -1, callerUid);
-      return new FilteringCursor(base, new int[0], new String[count], -1,
-                                 new String[count], -1, new String[count], -1,
-                                 visibleColumns);
-    }
-    if (pathColumn < 0 && relativePathColumn < 0 && bucketIdColumn < 0 &&
-        idColumn < 0)
-      return base;
-
-    ArrayList<Integer> visibleRows = new ArrayList<>();
-    String[] rewrites = new String[count];
-    String[] relativeRewrites = new String[count];
-    String[] bucketIdRewrites = new String[count];
+    int bucketNameColumn = findColumnIgnoreCase(base, "bucket_display_name");
+    int[] visibleRows = null;
+    int visibleCount = 0;
+    String[] rewrites = null;
+    String[] relativeRewrites = null;
+    String[] bucketIdRewrites = null;
+    Boolean hideOpaqueRows = null;
     int oldPosition = base.getPosition();
+    long queryToken = Hooker.prepareQuery(callerUid);
     try {
+      if (pathColumn < 0 && relativePathColumn < 0 && bucketIdColumn < 0) {
+        hideOpaqueRows = !preserveMissingTargets
+            && isAnyPublicMediaRootHidden(callerUid, queryToken);
+        if (hideOpaqueRows) {
+          Hooker.logFilter("filter_opaque", -1, callerUid);
+          return new FilteringCursor(base, new int[0], null, -1, null, -1,
+                                     null, -1, visibleColumns);
+        }
+        if (idColumn < 0)
+          return base;
+      }
+      visibleRows = new int[count];
       base.moveToPosition(-1);
       while (base.moveToNext()) {
         int row = base.getPosition();
@@ -75,38 +78,43 @@ final class FilteringCursor extends AbstractCursor {
         if (pathColumn >= 0) {
           String path = base.getString(pathColumn);
           String rewritten = path == null ? null
-                              : Hooker.filterPath(path, callerUid,
-                                                  preserveMissingTargets);
-          if (Hooker.HIDDEN_ROW_SENTINEL.equals(rewritten) ||
-              (rewritten != null && rewritten.length() == 0)) {
+                              : Hooker.filterPreparedPath(queryToken, path,
+                                                          preserveMissingTargets);
+          if (isHiddenRewrite(rewritten)) {
             Hooker.logFilter("filter", id, callerUid);
             continue;
           }
           if (rewritten != null && !rewritten.equals(path)) {
             Hooker.logFilter("rewrite", id, callerUid);
+            if (rewrites == null)
+              rewrites = new String[count];
             rewrites[row] = rewritten;
             String relative = isPrivateRedirectStoragePath(rewritten, callerUid)
                                   ? null
                                   : relativePathFromStoragePath(rewritten, callerUid);
             if (relative != null) {
-              if (relativePathColumn >= 0)
+              if (relativePathColumn >= 0) {
+                if (relativeRewrites == null)
+                  relativeRewrites = new String[count];
                 relativeRewrites[row] = relative;
+              }
               if (bucketIdColumn >= 0) {
                 String bucketId = bucketIdFromRelativePath(relative, callerUid);
-                if (bucketId != null)
+                if (bucketId != null) {
+                  if (bucketIdRewrites == null)
+                    bucketIdRewrites = new String[count];
                   bucketIdRewrites[row] = bucketId;
+                }
               }
             }
           }
-          visibleRows.add(row);
+          visibleRows[visibleCount++] = row;
           continue;
         }
         if (relativePathColumn >= 0) {
-          String probePath = relativePathProbePath(base, relativePathColumn,
-                                                  callerUid);
+          String probePath = relativePathProbePath(base, relativePathColumn, callerUid);
           if (probePath != null) {
-            String rewrittenProbe =
-                Hooker.filterPath(probePath, callerUid, false);
+            String rewrittenProbe = Hooker.filterPreparedPath(queryToken, probePath, false);
             if (isHiddenRewrite(rewrittenProbe)) {
               Hooker.logFilter("filter_relative", id, callerUid);
               continue;
@@ -114,67 +122,67 @@ final class FilteringCursor extends AbstractCursor {
             if (rewrittenProbe != null && !rewrittenProbe.equals(probePath)) {
               String relative = isPrivateRedirectStoragePath(rewrittenProbe, callerUid)
                                     ? null
-                                    : relativePathFromStoragePath(rewrittenProbe,
-                                                                  callerUid);
+                                    : relativePathFromStoragePath(rewrittenProbe, callerUid);
               if (relative != null) {
+                if (relativeRewrites == null)
+                  relativeRewrites = new String[count];
                 relativeRewrites[row] = relative;
                 if (bucketIdColumn >= 0) {
-                  String bucketId =
-                      bucketIdFromRelativePath(relative, callerUid);
-                  if (bucketId != null)
+                  String bucketId = bucketIdFromRelativePath(relative, callerUid);
+                  if (bucketId != null) {
+                    if (bucketIdRewrites == null)
+                      bucketIdRewrites = new String[count];
                     bucketIdRewrites[row] = bucketId;
+                  }
                 }
               }
             }
           }
-          visibleRows.add(row);
+          visibleRows[visibleCount++] = row;
           continue;
         }
-        String aggregateProbePath = aggregateProbePath(base, callerUid);
-        if ((aggregateProbePath != null &&
-             isHiddenPath(aggregateProbePath, callerUid)) ||
-            (aggregateProbePath == null && hideOpaqueRows)) {
+        String probePath = aggregateProbePath(base, bucketIdColumn, bucketNameColumn, callerUid);
+        String rewrittenProbe = probePath == null ? null
+            : Hooker.filterPreparedPath(queryToken, probePath, false);
+        if (probePath == null && hideOpaqueRows == null) {
+          // 精确单条目查询保留索引存在性，只有未知路径的行才需要公共根目录探测。
+          hideOpaqueRows = !preserveMissingTargets
+              && isAnyPublicMediaRootHidden(callerUid, queryToken);
+        }
+        if (isHiddenRewrite(rewrittenProbe) || (probePath == null && hideOpaqueRows)) {
           Hooker.logFilter("filter_opaque", id, callerUid);
           continue;
         }
-        if (bucketIdColumn >= 0 && aggregateProbePath != null) {
-          String rewrittenProbe =
-              Hooker.filterPath(aggregateProbePath, callerUid, false);
-          if (rewrittenProbe != null &&
-              !rewrittenProbe.equals(aggregateProbePath)) {
-            String bucketId = isPrivateRedirectStoragePath(rewrittenProbe,
-                                                           callerUid)
-                                  ? null
-                                  : bucketIdFromStoragePath(rewrittenProbe,
-                                                            callerUid);
-            if (bucketId != null)
-              bucketIdRewrites[row] = bucketId;
+        if (bucketIdColumn >= 0 && rewrittenProbe != null
+            && !rewrittenProbe.equals(probePath)) {
+          String bucketId = isPrivateRedirectStoragePath(rewrittenProbe, callerUid)
+                                ? null : bucketIdFromStoragePath(rewrittenProbe, callerUid);
+          if (bucketId != null) {
+            if (bucketIdRewrites == null)
+              bucketIdRewrites = new String[count];
+            bucketIdRewrites[row] = bucketId;
           }
         }
-        visibleRows.add(row);
+        visibleRows[visibleCount++] = row;
       }
     } catch (Throwable ignored) {
       return base;
     } finally {
+      Hooker.finishQuery(queryToken);
       try {
         base.moveToPosition(oldPosition);
       } catch (Throwable ignored) {
       }
     }
 
-    Hooker.logCursor("scan", base, pathColumn, count, visibleRows.size(), callerUid);
-    if (visibleRows.size() == count && !hasAnyRewrite(rewrites) &&
-        !hasAnyRewrite(relativeRewrites) && !hasAnyRewrite(bucketIdRewrites) &&
-        visibleColumns == null) {
+    Hooker.logCursor("scan", base, pathColumn, count, visibleCount, callerUid);
+    if (visibleCount == count && rewrites == null && relativeRewrites == null
+        && bucketIdRewrites == null && visibleColumns == null)
       return base;
-    }
-    int[] rows = new int[visibleRows.size()];
-    for (int i = 0; i < rows.length; i++)
-      rows[i] = visibleRows.get(i);
+    int[] rows = visibleCount == count ? visibleRows : Arrays.copyOf(visibleRows, visibleCount);
     return new FilteringCursor(base, rows, rewrites, pathColumn,
                                relativeRewrites, relativePathColumn,
-                               bucketIdRewrites, bucketIdColumn,
-                               visibleColumns);
+                               bucketIdRewrites, bucketIdColumn, visibleColumns);
   }
 
   private static int safeCount(Cursor cursor) {
@@ -221,14 +229,6 @@ final class FilteringCursor extends AbstractCursor {
     }
   }
 
-  private static boolean hasAnyRewrite(String[] rewrites) {
-    for (String rewrite : rewrites) {
-      if (rewrite != null)
-        return true;
-    }
-    return false;
-  }
-
   private static int findColumnIgnoreCase(Cursor cursor, String target) {
     String[] names = cursor.getColumnNames();
     if (names == null || target == null)
@@ -240,23 +240,17 @@ final class FilteringCursor extends AbstractCursor {
     return -1;
   }
 
-  private static boolean isAnyPublicMediaRootHidden(int callerUid) {
+  private static boolean isAnyPublicMediaRootHidden(int callerUid, long queryToken) {
     int userId = userIdFromUid(callerUid);
     if (userId < 0)
       return false;
     for (String root : PUBLIC_MEDIA_ROOTS) {
       String probePath = "/storage/emulated/" + userId + "/" + root +
                          "/.srx_probe";
-      if (isHiddenPath(probePath, callerUid))
+      if (isHiddenRewrite(Hooker.filterPreparedPath(queryToken, probePath, false)))
         return true;
     }
     return false;
-  }
-
-  private static boolean isHiddenPath(String path, int callerUid) {
-    if (path == null || path.length() == 0)
-      return false;
-    return isHiddenRewrite(Hooker.filterPath(path, callerUid, false));
   }
 
   private static boolean isHiddenRewrite(String rewritten) {
@@ -277,15 +271,14 @@ final class FilteringCursor extends AbstractCursor {
         normalizeRelativePath(relativePath) + "/.srx_probe";
   }
 
-  private static String aggregateProbePath(Cursor cursor, int callerUid) {
-    int bucketIdColumn = findColumnIgnoreCase(cursor, "bucket_id");
+  private static String aggregateProbePath(Cursor cursor, int bucketIdColumn,
+                                           int bucketNameColumn, int callerUid) {
     if (bucketIdColumn < 0)
       return null;
     long bucketId = readLong(cursor, bucketIdColumn, Long.MIN_VALUE);
     if (bucketId == Long.MIN_VALUE)
       return null;
-    String bucketName =
-        readString(cursor, findColumnIgnoreCase(cursor, "bucket_display_name"));
+    String bucketName = readString(cursor, bucketNameColumn);
     return bucketProbePath(bucketId, bucketName, callerUid);
   }
 
@@ -295,24 +288,18 @@ final class FilteringCursor extends AbstractCursor {
     if (userId < 0)
       return null;
     String storageRoot = "/storage/emulated/" + userId;
-    ArrayList<String> candidates = bucketProbeCandidates(bucketName);
-    for (String relative : candidates) {
-      String path = storageRoot + "/" + normalizeRelativePath(relative);
-      if (path.toLowerCase(Locale.ROOT).hashCode() == (int)bucketId)
-        return path + "/.srx_probe";
-    }
-    return null;
-  }
-
-  private static ArrayList<String> bucketProbeCandidates(String bucketName) {
-    ArrayList<String> candidates = new ArrayList<>();
     String normalizedName = normalizeRelativePath(bucketName);
     for (String root : PUBLIC_MEDIA_ROOTS) {
-      candidates.add(root);
-      if (normalizedName.length() > 0)
-        candidates.add(root + "/" + normalizedName);
+      String path = storageRoot + "/" + root;
+      if (path.toLowerCase(Locale.ROOT).hashCode() == (int)bucketId)
+        return path + "/.srx_probe";
+      if (normalizedName.length() > 0) {
+        path += "/" + normalizedName;
+        if (path.toLowerCase(Locale.ROOT).hashCode() == (int)bucketId)
+          return path + "/.srx_probe";
+      }
     }
-    return candidates;
+    return null;
   }
 
   private static String bucketIdFromStoragePath(String path, int callerUid) {
@@ -416,17 +403,17 @@ final class FilteringCursor extends AbstractCursor {
   public String getString(int column) {
     int row = currentBaseRow();
     if (column == pathColumn) {
-      String rewritten = row >= 0 ? rewrites[row] : null;
+      String rewritten = row >= 0 && rewrites != null ? rewrites[row] : null;
       if (rewritten != null)
         return rewritten;
     }
     if (column == relativePathColumn) {
-      String rewritten = row >= 0 ? relativeRewrites[row] : null;
+      String rewritten = row >= 0 && relativeRewrites != null ? relativeRewrites[row] : null;
       if (rewritten != null)
         return rewritten;
     }
     if (column == bucketIdColumn) {
-      String rewritten = row >= 0 ? bucketIdRewrites[row] : null;
+      String rewritten = row >= 0 && bucketIdRewrites != null ? bucketIdRewrites[row] : null;
       if (rewritten != null)
         return rewritten;
     }
@@ -442,7 +429,7 @@ final class FilteringCursor extends AbstractCursor {
   public int getInt(int column) {
     if (column == bucketIdColumn) {
       int row = currentBaseRow();
-      String rewritten = row >= 0 ? bucketIdRewrites[row] : null;
+      String rewritten = row >= 0 && bucketIdRewrites != null ? bucketIdRewrites[row] : null;
       if (rewritten != null) {
         try {
           return Integer.parseInt(rewritten);
@@ -457,7 +444,7 @@ final class FilteringCursor extends AbstractCursor {
   public long getLong(int column) {
     if (column == bucketIdColumn) {
       int row = currentBaseRow();
-      String rewritten = row >= 0 ? bucketIdRewrites[row] : null;
+      String rewritten = row >= 0 && bucketIdRewrites != null ? bucketIdRewrites[row] : null;
       if (rewritten != null) {
         try {
           return Long.parseLong(rewritten);

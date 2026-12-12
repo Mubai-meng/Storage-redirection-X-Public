@@ -41,7 +41,7 @@ public class Hooker {
     logQueryArgs(this, actualArgs, callerUid);
     ProjectionPatch projectionPatch = ProjectionPatch.apply(args, actualArgs);
     QueryIntent queryIntent = QueryIntent.from(actualArgs);
-    Object result = onMediaProviderQuery(this, args);
+    Object result = callBackup(args);
     if (result instanceof Cursor) {
       return FilteringCursor.wrap((Cursor)result, callerUid,
                                   projectionPatch.visibleColumns,
@@ -320,16 +320,16 @@ public class Hooker {
     android.util.Log.w("SRX", message, t);
   }
 
-  private static native Object onMediaProviderQuery(Hooker hooker,
-                                                    Object[] args)
-      throws Throwable;
+  static native long prepareQuery(int callerUid);
+  static native String filterPreparedPath(long queryToken, String path,
+                                           boolean preserveMissingTarget);
+  static native void finishQuery(long queryToken);
   static native String filterPath(String path, int callerUid,
                                   boolean preserveMissingTarget);
   // 按调用方返回实际落盘路径；callerUid 为 -1 时按映射路径反推应用，未命中返回 null
   static native String resolveRedirectPath(String path, int callerUid);
-  // 路径为调用方只读规则内真实存在的文件且未被映射改走时返回 true
-  static native boolean isReadOnlyPath(String path, int callerUid);
-  static native boolean isDeniedPath(String path, int callerUid);
+  // 0 为放行，1 为已有只读文件，2 为不可访问路径。
+  static native int accessMode(String path, int callerUid, boolean checkReadOnly);
 
   static void logCursor(String stage, Cursor cursor, int pathColumn,
                         int before, int after, int callerUid) {

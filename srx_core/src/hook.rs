@@ -16,8 +16,9 @@ mod util;
 use std::ffi::{CStr, c_char};
 
 pub(crate) use jni_query::{
-    is_denied_path_for_caller, is_readonly_path_for_caller, resolve_redirect_target_for_caller,
-    rewrite_cursor_storage_path_for_caller,
+    access_mode_for_caller, finish_cursor_query, prepare_cursor_query,
+    resolve_redirect_target_for_caller, rewrite_cursor_storage_path_for_caller,
+    rewrite_prepared_cursor_storage_path,
 };
 pub use stats::InterceptHub;
 

@@ -38,7 +38,15 @@ impl Drop for ReentryGuard {
 }
 
 pub fn set_current_caller_package(name: &str) {
-    CALLER_PACKAGE.with(|pkg| *pkg.borrow_mut() = name.to_string());
+    CALLER_PACKAGE.with(|pkg| {
+        let mut package = pkg.borrow_mut();
+        package.clear();
+        package.push_str(name);
+    });
+}
+
+pub(crate) fn swap_current_caller_package(package: String) -> String {
+    CALLER_PACKAGE.with(|current| std::mem::replace(&mut *current.borrow_mut(), package))
 }
 
 pub fn get_current_caller_package() -> String {

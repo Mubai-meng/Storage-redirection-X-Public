@@ -2,14 +2,12 @@
 
 use super::lsplant;
 use crate::hook::{
-    is_denied_path_for_caller, is_readonly_path_for_caller, resolve_redirect_target_for_caller,
-    rewrite_cursor_storage_path_for_caller,
+    access_mode_for_caller, finish_cursor_query, prepare_cursor_query,
+    resolve_redirect_target_for_caller, rewrite_cursor_storage_path_for_caller,
+    rewrite_prepared_cursor_storage_path,
 };
-use crate::zygisk::jni::{
-    call_object_method_a, get_method_id, get_object_class, new_global_ref, new_jstring_utf8,
-    register_natives,
-};
-use jni_sys::{_jobject, JNIEnv, JNINativeMethod, jclass, jobject, jobjectArray, jstring, jvalue};
+use crate::zygisk::jni::{new_global_ref, new_jstring_utf8, register_natives};
+use jni_sys::{_jobject, JNIEnv, JNINativeMethod, jclass, jobject, jstring};
 use std::sync::atomic::{AtomicPtr, Ordering};
 
 static HOOKER_CLASS_GLOBAL: AtomicPtr<_jobject> = AtomicPtr::new(std::ptr::null_mut());
@@ -20,16 +18,10 @@ const DO_HOOK_SIG: &[u8] =
     b"(Ljava/lang/reflect/Member;Ljava/lang/reflect/Method;)Ljava/lang/reflect/Method;\0";
 const DO_UNHOOK_NAME: &[u8] = b"doUnhook\0";
 const DO_UNHOOK_SIG: &[u8] = b"(Ljava/lang/reflect/Member;)Z\0";
-const CALLBACK_NAME: &[u8] = b"onMediaProviderQuery\0";
-const CALLBACK_SIG: &[u8] = b"(Lorg/srx/hook/Hooker;[Ljava/lang/Object;)Ljava/lang/Object;\0";
 const FILTER_PATH_NAME: &[u8] = b"filterPath\0";
 const FILTER_PATH_SIG: &[u8] = b"(Ljava/lang/String;IZ)Ljava/lang/String;\0";
 const RESOLVE_REDIRECT_PATH_NAME: &[u8] = b"resolveRedirectPath\0";
 const RESOLVE_REDIRECT_PATH_SIG: &[u8] = b"(Ljava/lang/String;I)Ljava/lang/String;\0";
-const IS_READONLY_PATH_NAME: &[u8] = b"isReadOnlyPath\0";
-const IS_READONLY_PATH_SIG: &[u8] = b"(Ljava/lang/String;I)Z\0";
-const IS_DENIED_PATH_NAME: &[u8] = b"isDeniedPath\0";
-const IS_DENIED_PATH_SIG: &[u8] = b"(Ljava/lang/String;I)Z\0";
 
 unsafe extern "C" fn refresh_provider_libraries(_env: *mut JNIEnv, _class: jclass) {
     crate::hook::refresh_provider_libraries();
@@ -69,9 +61,19 @@ pub fn init(env: *mut JNIEnv, hooker_class: jclass) -> bool {
             fnPtr: do_unhook as *mut _,
         },
         JNINativeMethod {
-            name: CALLBACK_NAME.as_ptr() as *mut _,
-            signature: CALLBACK_SIG.as_ptr() as *mut _,
-            fnPtr: on_media_provider_query as *mut _,
+            name: c"prepareQuery".as_ptr() as *mut _,
+            signature: c"(I)J".as_ptr() as *mut _,
+            fnPtr: prepare_query as *mut _,
+        },
+        JNINativeMethod {
+            name: c"filterPreparedPath".as_ptr() as *mut _,
+            signature: c"(JLjava/lang/String;Z)Ljava/lang/String;".as_ptr() as *mut _,
+            fnPtr: filter_prepared_path as *mut _,
+        },
+        JNINativeMethod {
+            name: c"finishQuery".as_ptr() as *mut _,
+            signature: c"(J)V".as_ptr() as *mut _,
+            fnPtr: finish_query as *mut _,
         },
         JNINativeMethod {
             name: FILTER_PATH_NAME.as_ptr() as *mut _,
@@ -84,14 +86,9 @@ pub fn init(env: *mut JNIEnv, hooker_class: jclass) -> bool {
             fnPtr: resolve_redirect_path as *mut _,
         },
         JNINativeMethod {
-            name: IS_READONLY_PATH_NAME.as_ptr() as *mut _,
-            signature: IS_READONLY_PATH_SIG.as_ptr() as *mut _,
-            fnPtr: is_readonly_path as *mut _,
-        },
-        JNINativeMethod {
-            name: IS_DENIED_PATH_NAME.as_ptr() as *mut _,
-            signature: IS_DENIED_PATH_SIG.as_ptr() as *mut _,
-            fnPtr: is_denied_path as *mut _,
+            name: c"accessMode".as_ptr() as *mut _,
+            signature: c"(Ljava/lang/String;IZ)I".as_ptr() as *mut _,
+            fnPtr: access_mode as *mut _,
         },
     ];
     if !register_natives(env, hooker_class, &methods) {
@@ -132,13 +129,44 @@ unsafe extern "C" fn do_unhook(
     }
 }
 
-unsafe extern "C" fn on_media_provider_query(
+unsafe extern "C" fn prepare_query(
+    _env: *mut JNIEnv,
+    _class: jclass,
+    caller_uid: jni_sys::jint,
+) -> jni_sys::jlong {
+    prepare_cursor_query(caller_uid)
+}
+
+unsafe extern "C" fn finish_query(
+    _env: *mut JNIEnv,
+    _class: jclass,
+    query_token: jni_sys::jlong,
+) {
+    finish_cursor_query(query_token);
+}
+
+unsafe extern "C" fn filter_prepared_path(
     env: *mut JNIEnv,
     _class: jclass,
-    hooker: jobject,
-    args: jobjectArray,
-) -> jobject {
-    call_backup(env, hooker, args)
+    query_token: jni_sys::jlong,
+    path: jstring,
+    preserve_missing_target: jni_sys::jboolean,
+) -> jstring {
+    if env.is_null() || path.is_null() {
+        return std::ptr::null_mut();
+    }
+    let original = crate::zygisk::jni::get_jstring_utf8(env, path);
+    let Some(rewritten) = rewrite_prepared_cursor_storage_path(
+        query_token,
+        &original,
+        preserve_missing_target == jni_sys::JNI_TRUE,
+    ) else {
+        return path;
+    };
+    if rewritten.is_empty() {
+        return new_jstring_utf8(env, HIDDEN_ROW_SENTINEL);
+    }
+    new_jstring_utf8(env, &rewritten)
 }
 
 unsafe extern "C" fn filter_path(
@@ -182,56 +210,16 @@ unsafe extern "C" fn resolve_redirect_path(
     }
 }
 
-unsafe extern "C" fn is_readonly_path(
+unsafe extern "C" fn access_mode(
     env: *mut JNIEnv,
     _class: jclass,
     path: jstring,
     caller_uid: jni_sys::jint,
-) -> jni_sys::jboolean {
+    check_readonly: jni_sys::jboolean,
+) -> jni_sys::jint {
     if env.is_null() || path.is_null() {
-        return jni_sys::JNI_FALSE;
+        return 0;
     }
     let original = crate::zygisk::jni::get_jstring_utf8(env, path);
-    if is_readonly_path_for_caller(&original, caller_uid) {
-        jni_sys::JNI_TRUE
-    } else {
-        jni_sys::JNI_FALSE
-    }
-}
-
-unsafe extern "C" fn is_denied_path(
-    env: *mut JNIEnv,
-    _class: jclass,
-    path: jstring,
-    caller_uid: jni_sys::jint,
-) -> jni_sys::jboolean {
-    if env.is_null() || path.is_null() {
-        return jni_sys::JNI_FALSE;
-    }
-    let original = crate::zygisk::jni::get_jstring_utf8(env, path);
-    if is_denied_path_for_caller(&original, caller_uid) {
-        jni_sys::JNI_TRUE
-    } else {
-        jni_sys::JNI_FALSE
-    }
-}
-
-fn call_backup(env: *mut JNIEnv, hooker: jobject, args: jobjectArray) -> jobject {
-    if env.is_null() || hooker.is_null() || args.is_null() {
-        return std::ptr::null_mut();
-    }
-    let hooker_class = get_object_class(env, hooker);
-    if hooker_class.is_null() {
-        return std::ptr::null_mut();
-    }
-    let backup_mid = get_method_id(
-        env,
-        hooker_class,
-        "callBackup",
-        "([Ljava/lang/Object;)Ljava/lang/Object;",
-    );
-    if backup_mid.is_null() {
-        return std::ptr::null_mut();
-    }
-    call_object_method_a(env, hooker, backup_mid, &[jvalue { l: args }])
+    access_mode_for_caller(&original, caller_uid, check_readonly == jni_sys::JNI_TRUE)
 }

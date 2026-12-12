@@ -4,6 +4,7 @@ use crate::platform::{self, paths};
 use crate::redirect::policy;
 use std::cell::RefCell;
 use std::collections::HashSet;
+use std::sync::Arc;
 
 pub const ANDROID_APP_UID_START: i32 = 10000;
 const DATA_MEDIA_PREFIX: &str = "/data/media/";
@@ -33,21 +34,23 @@ pub fn storage_to_data_media_path(path: &str) -> String {
     format!("{}{}", DATA_MEDIA_PREFIX, &path[STORAGE_PREFIX.len()..])
 }
 
-pub fn get_caller_mappings(caller_package: &str, caller_uid: i32) -> Vec<PathMapping> {
+pub fn get_caller_mappings(caller_package: &str, caller_uid: i32) -> Arc<Vec<PathMapping>> {
     CALLER_MAPPING_CACHE.with(|cache| {
         let mut cache = cache.borrow_mut();
         let config_version = SettingsHub::instance().config_version();
-        if cache.package_name == caller_package
+        if let Some(mappings) = &cache.mappings
+            && cache.package_name == caller_package
             && cache.caller_uid == caller_uid
             && cache.config_version == config_version
         {
-            return cache.mappings.clone();
+            return Arc::clone(mappings);
         }
+        let mappings = Arc::new(build_caller_mappings(caller_package, caller_uid));
         cache.package_name = caller_package.to_string();
         cache.caller_uid = caller_uid;
         cache.config_version = config_version;
-        cache.mappings = build_caller_mappings(caller_package, caller_uid);
-        cache.mappings.clone()
+        cache.mappings = Some(Arc::clone(&mappings));
+        mappings
     })
 }
 
@@ -440,7 +443,7 @@ struct CallerMappingCache {
     package_name: String,
     caller_uid: i32,
     config_version: u64,
-    mappings: Vec<PathMapping>,
+    mappings: Option<Arc<Vec<PathMapping>>>,
 }
 
 struct CallerTargetCache {
@@ -465,7 +468,7 @@ thread_local! {
         package_name: String::new(),
         caller_uid: -1,
         config_version: 0,
-        mappings: Vec::new(),
+        mappings: None,
     }) };
     static CALLER_TARGET_CACHE: RefCell<CallerTargetCache> = const { RefCell::new(CallerTargetCache {
         package_name: String::new(),

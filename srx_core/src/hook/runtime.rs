@@ -168,10 +168,6 @@ pub fn with_redirected_path<F, R>(
 where
     F: FnOnce(*const c_char) -> R,
 {
-    if should_resolve_caller_context(hub) {
-        caller::update_caller_package_for_current_thread(hub);
-    }
-
     if pathname.is_null() {
         return call_original(pathname);
     }
@@ -186,6 +182,9 @@ where
         return call_original(pathname);
     }
 
+    if should_resolve_caller_context(hub) {
+        caller::update_caller_package_for_current_thread(hub);
+    }
     diagnostic::log_diag_path_event(hub, op_name, "input", &path_text, -1);
 
     let redirect_result = process_redirect_path(hub, &path_text);

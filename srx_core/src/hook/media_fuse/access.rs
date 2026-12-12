@@ -44,7 +44,7 @@ pub fn should_allow_configured_real_path_access(path: &str, caller_uid: i32) -> 
 
     let mut packages = policy::get_packages_for_uid(caller_uid);
     if packages.is_empty() {
-        policy::refresh_shared_uid_cache();
+        policy::refresh_shared_uid_cache_on_miss();
         packages = policy::get_packages_for_uid(caller_uid);
     }
 
@@ -84,11 +84,14 @@ pub fn should_allow_private_owner_sqlite_access_for_caller(
     caller_uid: i32,
     caller_package: &str,
 ) -> bool {
+    if caller_uid < ANDROID_APP_UID_START {
+        return false;
+    }
     let Some((normalized_path, owner_package, user_id)) = resolve_private_owner_sqlite_path(path)
     else {
         return false;
     };
-    if caller_uid < ANDROID_APP_UID_START || platform::user_id_from_uid(caller_uid) != user_id {
+    if platform::user_id_from_uid(caller_uid) != user_id {
         return false;
     }
 
@@ -123,7 +126,7 @@ pub fn should_allow_private_owner_sqlite_access_for_caller(
     }
 
     let allow_by_owner = should_allow_private_owner_sqlite_for_owner(&owner_package, user_id);
-    let allow_by_token = caller_packages.iter().any(|package| {
+    let allow_by_token = !allow_by_owner && caller_packages.iter().any(|package| {
         is_private_owner_sqlite_caller_package(package, &owner_package)
             && private_owner_sqlite_path_mentions_caller_package(&normalized_path, package)
     });

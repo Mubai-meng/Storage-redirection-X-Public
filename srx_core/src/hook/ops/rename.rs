@@ -21,10 +21,6 @@ pub unsafe extern "C" fn hooked_rename(oldpath: *const c_char, newpath: *const c
         || call_rename(oldpath, newpath),
         |hub| {
             hub.increment_rename_calls();
-            if runtime::should_resolve_caller_context(hub) {
-                caller::update_caller_package_for_current_thread(hub);
-            }
-
             if oldpath.is_null() || newpath.is_null() {
                 return call_rename(oldpath, newpath);
             }
@@ -38,6 +34,9 @@ pub unsafe extern "C" fn hooked_rename(oldpath: *const c_char, newpath: *const c
                 return call_rename(oldpath, newpath);
             }
 
+            if runtime::should_resolve_caller_context(hub) {
+                caller::update_caller_package_for_current_thread(hub);
+            }
             diagnostic::log_diag_path_event(hub, "rename", "input-old", &old_text, -1);
             diagnostic::log_diag_path_event(hub, "rename", "input-new", &new_text, -1);
 
@@ -132,10 +131,6 @@ pub unsafe extern "C" fn hooked_renameat2(
         || call_original(oldpath, newpath),
         |hub| {
             hub.increment_rename_calls();
-            if runtime::should_resolve_caller_context(hub) {
-                caller::update_caller_package_for_current_thread(hub);
-            }
-
             if oldpath.is_null() || newpath.is_null() {
                 return call_original(oldpath, newpath);
             }
@@ -172,6 +167,9 @@ pub unsafe extern "C" fn hooked_renameat2(
                 return call_original(oldpath, newpath);
             }
 
+            if runtime::should_resolve_caller_context(hub) {
+                caller::update_caller_package_for_current_thread(hub);
+            }
             diagnostic::log_diag_path_event(hub, "renameat2", "input-old", &old_text, flags as i32);
             diagnostic::log_diag_path_event(hub, "renameat2", "input-new", &new_text, flags as i32);
 

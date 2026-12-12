@@ -36,15 +36,12 @@ pub(super) fn resolve_caller_package_by_uid(caller_uid: i32, hub: &InterceptHub)
 
     let mut packages = policy::get_packages_for_uid(caller_uid);
     if packages.is_empty() {
-        policy::refresh_shared_uid_cache();
+        policy::refresh_shared_uid_cache_on_miss();
         packages = policy::get_packages_for_uid(caller_uid);
     }
     if packages.is_empty() {
         return String::new();
     }
-
-    packages.sort();
-    packages.dedup();
 
     let mut candidates = Vec::new();
     let self_package = hub.get_package_name();

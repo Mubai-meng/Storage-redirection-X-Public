@@ -23,10 +23,6 @@ pub unsafe extern "C" fn hooked_ftruncate(fd: c_int, length: off_t) -> c_int {
         },
         |hub| {
             hub.increment_open_calls();
-            if runtime::should_resolve_caller_context(hub) {
-                crate::hook::caller::update_caller_package_for_current_thread(hub);
-            }
-
             handle_ftruncate_fd(hub, "ftruncate", fd, length, || {
                 runtime::call_prev(
                     self_ptr,
@@ -57,10 +53,6 @@ pub unsafe extern "C" fn hooked_ftruncate64(fd: c_int, length: off_t) -> c_int {
         },
         |hub| {
             hub.increment_open_calls();
-            if runtime::should_resolve_caller_context(hub) {
-                crate::hook::caller::update_caller_package_for_current_thread(hub);
-            }
-
             handle_ftruncate_fd(hub, "ftruncate64", fd, length, || {
                 runtime::call_prev(
                     self_ptr,
@@ -92,10 +84,6 @@ pub unsafe extern "C" fn hooked_futimens(fd: c_int, times: *const timespec) -> c
         },
         |hub| {
             hub.increment_open_calls();
-            if runtime::should_resolve_caller_context(hub) {
-                crate::hook::caller::update_caller_package_for_current_thread(hub);
-            }
-
             handle_futimens_fd(hub, "futimens", fd, times, || {
                 runtime::call_prev(
                     self_ptr,
@@ -129,6 +117,9 @@ where
         return call_original();
     }
 
+    if runtime::should_resolve_caller_context(hub) {
+        crate::hook::caller::update_caller_package_for_current_thread(hub);
+    }
     diagnostic::log_diag_path_event(hub, op_name, "input", &path_for_decision, fd);
     let mut result = call_original();
     let original_errno = current_errno();
@@ -253,6 +244,9 @@ where
         return call_original();
     }
 
+    if runtime::should_resolve_caller_context(hub) {
+        crate::hook::caller::update_caller_package_for_current_thread(hub);
+    }
     diagnostic::log_diag_path_event(hub, op_name, "input", &path_for_decision, fd);
     let mut result = call_original();
     let original_errno = current_errno();

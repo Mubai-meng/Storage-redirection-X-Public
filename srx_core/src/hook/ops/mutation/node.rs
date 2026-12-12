@@ -28,10 +28,6 @@ pub unsafe extern "C" fn hooked_mknod(
         },
         |hub| {
             hub.increment_mkdir_calls();
-            if runtime::should_resolve_caller_context(hub) {
-                crate::hook::caller::update_caller_package_for_current_thread(hub);
-            }
-
             handle_mknod_like(hub, "mknod", pathname, mode, |call_path| {
                 runtime::call_prev(
                     self_ptr,
@@ -72,10 +68,6 @@ pub unsafe extern "C" fn hooked_mknodat(
         },
         |hub| {
             hub.increment_mkdir_calls();
-            if runtime::should_resolve_caller_context(hub) {
-                crate::hook::caller::update_caller_package_for_current_thread(hub);
-            }
-
             handle_mknod_like(hub, "mknodat", pathname, mode, |call_path| {
                 runtime::call_prev(
                     self_ptr,
@@ -122,6 +114,9 @@ where
         return call_original(pathname);
     }
 
+    if runtime::should_resolve_caller_context(hub) {
+        crate::hook::caller::update_caller_package_for_current_thread(hub);
+    }
     let redirect_result = process_redirect_path(hub, &path_text);
     diagnostic::log_diag_redirect_decision(hub, op_name, &path_text, &redirect_result);
 

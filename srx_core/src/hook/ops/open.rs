@@ -4,11 +4,11 @@ use super::super::path as path_utils;
 use super::super::runtime;
 use super::super::stats::InterceptHub;
 use super::super::util::c_str_to_string;
+use crate::logging::should_log_sample;
 use crate::redirect::{policy, process_redirect_path, record_redirect_hit};
 use libc::{AT_FDCWD, c_char, c_int, c_void, mode_t};
 use std::borrow::Cow;
 use std::ffi::CString;
-
 use std::sync::atomic::AtomicU64;
 
 const WRITE_SUCCESS_LOG_STEP: u64 = 64;
@@ -19,6 +19,7 @@ fn should_log_write_result(result: c_int, counter: &AtomicU64) -> bool {
     log::log_enabled!(log::Level::Info)
         && (result < 0 || should_log_sample(log::Level::Info, counter, WRITE_SUCCESS_LOG_STEP))
 }
+
 #[repr(C)]
 pub struct OpenHow {
     pub flags: u64,
@@ -141,10 +142,6 @@ pub unsafe extern "C" fn hooked_open(pathname: *const c_char, flags: c_int, mode
         || call_open(pathname, flags, mode),
         |hub| {
             hub.increment_open_calls();
-            if runtime::should_resolve_caller_context(hub) {
-                super::super::caller::update_caller_package_for_current_thread(hub);
-            }
-
             if pathname.is_null() {
                 return call_open(pathname, flags, mode);
             }
@@ -159,6 +156,9 @@ pub unsafe extern "C" fn hooked_open(pathname: *const c_char, flags: c_int, mode
                 return call_open(pathname, flags, mode);
             }
 
+            if runtime::should_resolve_caller_context(hub) {
+                super::super::caller::update_caller_package_for_current_thread(hub);
+            }
             diagnostic::log_diag_path_event(hub, "open", "input", &path_text, flags);
 
             let is_system_writer = policy::is_system_writer_package(&hub.get_package_name());
@@ -231,10 +231,6 @@ pub unsafe extern "C" fn hooked_openat(
         || call_openat(dirfd, pathname, flags, mode),
         |hub| {
             hub.increment_openat_calls();
-            if runtime::should_resolve_caller_context(hub) {
-                super::super::caller::update_caller_package_for_current_thread(hub);
-            }
-
             handle_openat_like(
                 hub,
                 "openat",
@@ -257,10 +253,6 @@ pub unsafe extern "C" fn hooked_openat2(
         || call_openat2(dirfd, pathname, how, how_size),
         |hub| {
             hub.increment_openat_calls();
-            if runtime::should_resolve_caller_context(hub) {
-                super::super::caller::update_caller_package_for_current_thread(hub);
-            }
-
             if pathname.is_null() || how.is_null() {
                 return call_openat2(dirfd, pathname, how, how_size);
             }
@@ -319,6 +311,9 @@ where
         return call_original(dirfd, pathname);
     }
 
+    if runtime::should_resolve_caller_context(hub) {
+        super::super::caller::update_caller_package_for_current_thread(hub);
+    }
     diagnostic::log_diag_path_event(hub, op_name, "input", path_for_decision.as_ref(), flags);
 
     let is_system_writer = policy::is_system_writer_package(&hub.get_package_name());
@@ -437,10 +432,6 @@ pub unsafe extern "C" fn hooked_creat(pathname: *const c_char, mode: mode_t) -> 
         || call_creat(pathname, mode),
         |hub| {
             hub.increment_open_calls();
-            if runtime::should_resolve_caller_context(hub) {
-                super::super::caller::update_caller_package_for_current_thread(hub);
-            }
-
             if pathname.is_null() {
                 return call_creat(pathname, mode);
             }
@@ -454,6 +445,9 @@ pub unsafe extern "C" fn hooked_creat(pathname: *const c_char, mode: mode_t) -> 
                 return call_creat(pathname, mode);
             }
 
+            if runtime::should_resolve_caller_context(hub) {
+                super::super::caller::update_caller_package_for_current_thread(hub);
+            }
             diagnostic::log_diag_path_event(hub, "creat", "input", &path_text, creat_flags);
 
             let mut final_path: Cow<'_, str> = Cow::Borrowed(path_text.as_str());

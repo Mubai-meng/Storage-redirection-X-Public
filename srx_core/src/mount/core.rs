@@ -135,7 +135,17 @@ impl MountPlanner {
             return false;
         };
 
-        if owner_uid >= 0 {
+        let mut metadata = std::mem::MaybeUninit::<c_stat>::uninit();
+        let metadata = if unsafe { libc::stat(c_path.as_ptr(), metadata.as_mut_ptr()) } == 0 {
+            Some(unsafe { metadata.assume_init() })
+        } else {
+            None
+        };
+        let should_chown = owner_uid >= 0
+            && metadata.as_ref().is_none_or(|metadata| {
+                metadata.st_uid != owner_uid as u32 || metadata.st_gid != MEDIA_RW_GID
+            });
+        if should_chown {
             let ret = unsafe { chown(c_path.as_ptr(), owner_uid as u32, MEDIA_RW_GID) };
             if ret != 0 {
                 log::warn!(
@@ -147,14 +157,21 @@ impl MountPlanner {
             }
         }
 
-        let ret = unsafe { chmod(c_path.as_ptr(), MAPPED_DIR_MODE) };
-        if ret != 0 {
-            log::warn!(
-                "mount dir: chmod failed errno={} {} path={}",
-                last_errno(),
-                errno_text(),
-                path
-            );
+        // chown 可能清除 setgid，所有者变更后仍需恢复目录模式。
+        let should_chmod = should_chown
+            || metadata
+                .as_ref()
+                .is_none_or(|metadata| metadata.st_mode & 0o7777 != MAPPED_DIR_MODE);
+        if should_chmod {
+            let ret = unsafe { chmod(c_path.as_ptr(), MAPPED_DIR_MODE) };
+            if ret != 0 {
+                log::warn!(
+                    "mount dir: chmod failed errno={} {} path={}",
+                    last_errno(),
+                    errno_text(),
+                    path
+                );
+            }
         }
 
         true

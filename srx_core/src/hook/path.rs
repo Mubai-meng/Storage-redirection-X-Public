@@ -55,20 +55,17 @@ pub fn is_storage_path_fast(pathname: &str) -> bool {
         return false;
     }
 
-    let normalized = paths::normalize(pathname);
+    let normalized = paths::normalize_cow(pathname);
     paths::starts_with(&normalized, "/storage/emulated/")
-}
-
-pub fn is_data_media_path_fast(pathname: &str) -> bool {
-    if pathname.is_empty() || !pathname.starts_with('/') {
-        return false;
-    }
-
-    let normalized = paths::normalize(pathname);
-    paths::starts_with(&normalized, "/data/media/")
 }
 
 // 重定向同时处理共享存储路径与 /data/media 别名。
 pub fn is_relevant_storage_path(pathname: &str) -> bool {
-    is_storage_path_fast(pathname) || is_data_media_path_fast(pathname)
+    if pathname.is_empty() || !pathname.starts_with('/') {
+        return false;
+    }
+
+    let normalized = paths::normalize_cow(pathname);
+    paths::starts_with(&normalized, "/storage/emulated/")
+        || paths::starts_with(&normalized, "/data/media/")
 }

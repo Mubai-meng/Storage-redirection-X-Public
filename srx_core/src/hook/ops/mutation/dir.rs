@@ -23,10 +23,6 @@ pub unsafe extern "C" fn hooked_mkdir(pathname: *const c_char, mode: mode_t) -> 
         },
         |hub| {
             hub.increment_mkdir_calls();
-            if runtime::should_resolve_caller_context(hub) {
-                crate::hook::caller::update_caller_package_for_current_thread(hub);
-            }
-
             handle_mkdir_like(hub, "mkdir", AT_FDCWD, pathname, mode, |call_path| {
                 runtime::call_prev(
                     self_ptr,
@@ -62,10 +58,6 @@ pub unsafe extern "C" fn hooked_mkdirat(
         },
         |hub| {
             hub.increment_mkdir_calls();
-            if runtime::should_resolve_caller_context(hub) {
-                crate::hook::caller::update_caller_package_for_current_thread(hub);
-            }
-
             handle_mkdir_like(hub, "mkdirat", dirfd, pathname, mode, |call_path| {
                 runtime::call_prev(
                     self_ptr,
@@ -96,10 +88,6 @@ pub unsafe extern "C" fn hooked_unlink(pathname: *const c_char) -> c_int {
         },
         |hub| {
             hub.increment_unlink_calls();
-            if runtime::should_resolve_caller_context(hub) {
-                crate::hook::caller::update_caller_package_for_current_thread(hub);
-            }
-
             handle_unlink_like(hub, "unlink", AT_FDCWD, pathname, -1, false, |call_path| {
                 runtime::call_prev(
                     self_ptr,
@@ -137,10 +125,6 @@ pub unsafe extern "C" fn hooked_unlinkat(
         || call_original(pathname),
         |hub| {
             hub.increment_unlink_calls();
-            if runtime::should_resolve_caller_context(hub) {
-                crate::hook::caller::update_caller_package_for_current_thread(hub);
-            }
-
             handle_unlink_like(hub, "unlinkat", dirfd, pathname, flags, true, call_original)
         },
     )
@@ -174,6 +158,9 @@ where
         return call_original(pathname);
     }
 
+    if runtime::should_resolve_caller_context(hub) {
+        crate::hook::caller::update_caller_package_for_current_thread(hub);
+    }
     let redirect_result = process_redirect_path(hub, &path_text);
     diagnostic::log_diag_redirect_decision(hub, op_name, &path_text, &redirect_result);
 
@@ -219,6 +206,9 @@ where
         return call_original(pathname);
     }
 
+    if runtime::should_resolve_caller_context(hub) {
+        crate::hook::caller::update_caller_package_for_current_thread(hub);
+    }
     let redirect_result = process_redirect_path(hub, &path_text);
     diagnostic::log_diag_redirect_decision(hub, op_name, &path_text, &redirect_result);
 

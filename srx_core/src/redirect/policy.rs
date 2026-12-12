@@ -2,11 +2,13 @@
 use crate::platform::module_paths::{
     MODULE_SYSTEM_WRITER_UIDS_FILE, SHARED_SYSTEM_WRITER_UIDS_FILE,
 };
+use crate::platform::paths;
 use once_cell::sync::Lazy;
 use std::collections::{HashMap, HashSet};
 use std::fs::File;
 use std::io::{BufRead, BufReader};
 use std::sync::Mutex;
+use std::sync::atomic::{AtomicI64, Ordering};
 use std::time::UNIX_EPOCH;
 
 const MEDIA_PROVIDER_GOOGLE: &str = "com.google.android.providers.media.module";
@@ -16,6 +18,7 @@ const DOWNLOAD_PROVIDER: &str = "com.android.providers.downloads";
 const DOWNLOAD_PROVIDER_UI: &str = "com.android.providers.downloads.ui";
 const EXTERNAL_STORAGE_PROVIDER: &str = "com.android.externalstorage";
 const MTP_PACKAGE: &str = "com.android.mtp";
+const UID_MISS_REFRESH_INTERVAL_MS: i64 = 250;
 const SYSTEM_WRITER_UID_FILE_CANDIDATES: [&str; 2] = [
     SHARED_SYSTEM_WRITER_UIDS_FILE,
     MODULE_SYSTEM_WRITER_UIDS_FILE,
@@ -27,11 +30,18 @@ struct SharedUidState {
     packages_by_uid: HashMap<i32, Vec<String>>,
     system_writer_shared_uids: HashSet<i32>,
     last_fingerprint: u64,
-    is_loaded: bool,
+    generation: u64,
 }
 
-static SHARED_UID_STATE: Lazy<Mutex<SharedUidState>> =
-    Lazy::new(|| Mutex::new(SharedUidState::default()));
+static NEXT_UID_MISS_REFRESH_MS: AtomicI64 = AtomicI64::new(0);
+static SHARED_UID_STATE: Lazy<Mutex<SharedUidState>> = Lazy::new(|| {
+    let state = load_shared_uid_cache(compute_uid_file_fingerprint());
+    NEXT_UID_MISS_REFRESH_MS.store(
+        paths::monotonic_ms() + UID_MISS_REFRESH_INTERVAL_MS,
+        Ordering::Relaxed,
+    );
+    Mutex::new(state)
+});
 
 pub fn is_system_writer_package(package_name: &str) -> bool {
     is_system_writer_candidate(package_name)
@@ -75,16 +85,55 @@ pub fn get_system_writer_name(_package_name: &str) -> &'static str {
     "MediaProvider"
 }
 
-// 指纹变更时重新加载
+// 显式刷新保持即时检查，安装与配置刷新不受缺失查询的冷却时间影响。
 pub fn refresh_shared_uid_cache() {
-    let mut state = SHARED_UID_STATE
-        .lock()
-        .unwrap_or_else(|err| err.into_inner());
-    let fingerprint = compute_uid_file_fingerprint();
-    if state.is_loaded && fingerprint == state.last_fingerprint {
+    loop {
+        let (last_fingerprint, generation) = {
+            let state = SHARED_UID_STATE
+                .lock()
+                .unwrap_or_else(|err| err.into_inner());
+            (state.last_fingerprint, state.generation)
+        };
+        let fingerprint = compute_uid_file_fingerprint();
+        if fingerprint == last_fingerprint {
+            return;
+        }
+        let mut refreshed = load_shared_uid_cache(fingerprint);
+        let previous = {
+            let mut state = SHARED_UID_STATE
+                .lock()
+                .unwrap_or_else(|err| err.into_inner());
+            if state.generation != generation {
+                if state.last_fingerprint == fingerprint {
+                    return;
+                }
+                continue;
+            }
+            refreshed.generation = generation.wrapping_add(1);
+            std::mem::replace(&mut *state, refreshed)
+        };
+        drop(previous);
         return;
     }
-    load_shared_uid_cache(&mut state, fingerprint);
+}
+
+pub fn refresh_shared_uid_cache_on_miss() {
+    Lazy::force(&SHARED_UID_STATE);
+    let now = paths::monotonic_ms();
+    let next_refresh = NEXT_UID_MISS_REFRESH_MS.load(Ordering::Relaxed);
+    if now < next_refresh
+        || NEXT_UID_MISS_REFRESH_MS
+            .compare_exchange(
+                next_refresh,
+                now + UID_MISS_REFRESH_INTERVAL_MS,
+                Ordering::Relaxed,
+                Ordering::Relaxed,
+            )
+            .is_err()
+    {
+        return;
+    }
+    refresh_shared_uid_cache();
 }
 
 pub fn get_shared_group_members(package_name: &str) -> Vec<String> {
@@ -210,17 +259,15 @@ fn compute_uid_file_fingerprint() -> u64 {
     0
 }
 
-fn load_shared_uid_cache(state: &mut SharedUidState, fingerprint: u64) {
+fn load_shared_uid_cache(fingerprint: u64) -> SharedUidState {
     let file = SYSTEM_WRITER_UID_FILE_CANDIDATES
         .iter()
         .find_map(|path| File::open(path).ok());
     let Some(file) = file else {
-        state.uid_by_package.clear();
-        state.packages_by_uid.clear();
-        state.system_writer_shared_uids.clear();
-        state.last_fingerprint = fingerprint;
-        state.is_loaded = true;
-        return;
+        return SharedUidState {
+            last_fingerprint: fingerprint,
+            ..SharedUidState::default()
+        };
     };
 
     let mut uid_by_package = HashMap::new();
@@ -250,9 +297,11 @@ fn load_shared_uid_cache(state: &mut SharedUidState, fingerprint: u64) {
         }
     }
 
-    state.uid_by_package = uid_by_package;
-    state.packages_by_uid = packages_by_uid;
-    state.system_writer_shared_uids = system_writer_shared_uids;
-    state.last_fingerprint = fingerprint;
-    state.is_loaded = true;
+    SharedUidState {
+        uid_by_package,
+        packages_by_uid,
+        system_writer_shared_uids,
+        last_fingerprint: fingerprint,
+        generation: 0,
+    }
 }

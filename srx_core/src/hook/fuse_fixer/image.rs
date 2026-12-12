@@ -352,30 +352,36 @@ fn read_mappings() -> Option<Vec<Mapping>> {
 fn read_zip_entry_at(path: &str, map_offset: usize) -> Option<(String, usize, usize)> {
     let mut file = File::open(path).ok()?;
     let probe_start = map_offset.saturating_sub(65536);
-    for probe in probe_start..map_offset.saturating_sub(29) {
-        file.seek(SeekFrom::Start(probe as u64)).ok()?;
-        let mut header = [0u8; 30];
-        if file.read_exact(&mut header).is_err() {
-            return None;
-        }
-        if u32_le(&header, 0) != ZIP_LOCAL_HEADER_MAGIC {
+    let window_len = map_offset - probe_start;
+    if window_len < 30 {
+        return None;
+    }
+    file.seek(SeekFrom::Start(probe_start as u64)).ok()?;
+    let mut window = vec![0u8; window_len];
+    file.read_exact(&mut window).ok()?;
+    for (probe, header) in window.windows(30).enumerate() {
+        if u32_le(header, 0) != ZIP_LOCAL_HEADER_MAGIC {
             continue;
         }
-        let method = u16_le(&header, 8);
-        let compressed = u32_le(&header, 18) as usize;
-        let uncompressed = u32_le(&header, 22) as usize;
-        let name_len = u16_le(&header, 26) as usize;
-        let extra_len = u16_le(&header, 28) as usize;
+        let method = u16_le(header, 8);
+        let compressed = u32_le(header, 18) as usize;
+        let uncompressed = u32_le(header, 22) as usize;
+        let name_len = u16_le(header, 26) as usize;
+        let extra_len = u16_le(header, 28) as usize;
         let data_offset = probe + 30 + name_len + extra_len;
-        if data_offset != map_offset || name_len == 0 || name_len > 512 {
+        if data_offset != window_len || name_len == 0 || name_len > 512 {
             continue;
         }
-        let mut name = vec![0u8; name_len];
-        file.read_exact(&mut name).ok()?;
+        let name_start = probe + 30;
+        let name = window.get(name_start..name_start + name_len)?;
         if method != 0 || compressed != uncompressed || uncompressed == 0 {
             return None;
         }
-        return Some((String::from_utf8(name).ok()?, uncompressed, data_offset));
+        return Some((
+            std::str::from_utf8(name).ok()?.to_string(),
+            uncompressed,
+            map_offset,
+        ));
     }
     None
 }

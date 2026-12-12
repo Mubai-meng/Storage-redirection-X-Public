@@ -89,11 +89,14 @@ pub(super) fn has_recent_private_owner_sqlite_access_for_caller(
     caller_uid: i32,
     caller_package: &str,
 ) -> bool {
+    if caller_uid < ANDROID_APP_UID_START {
+        return false;
+    }
     let Some((normalized_path, owner_package, user_id)) = resolve_private_owner_sqlite_path(path)
     else {
         return false;
     };
-    if caller_uid < ANDROID_APP_UID_START || platform::user_id_from_uid(caller_uid) != user_id {
+    if platform::user_id_from_uid(caller_uid) != user_id {
         return false;
     }
 

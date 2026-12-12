@@ -10,6 +10,7 @@ use crate::redirect::router::{RedirectAction, RedirectDecision};
 use crate::redirect::thumbnail_diag::{self, ThumbnailDecisionDiag};
 use crate::redirect::{policy, writer};
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::Arc;
 
 const WRITER_ALLOWED_LOG_STEP: u64 = 256;
 static WRITER_ALLOWED_LOG_COUNT: AtomicU64 = AtomicU64::new(0);
@@ -50,7 +51,7 @@ struct WriterFlow<'a> {
     enabled_in_memory: bool,
     enabled_in_raw: bool,
     resolved_path: String,
-    caller_mappings: Vec<PathMapping>,
+    caller_mappings: Arc<Vec<PathMapping>>,
     mapped_path: String,
     redirect_target: String,
     fallback_started_ms: i64,
@@ -87,7 +88,7 @@ impl<'a> WriterFlow<'a> {
             enabled_in_memory: false,
             enabled_in_raw: false,
             resolved_path: String::new(),
-            caller_mappings: Vec::new(),
+            caller_mappings: Arc::new(Vec::new()),
             mapped_path: String::new(),
             redirect_target: String::new(),
             fallback_started_ms: 0,
@@ -319,7 +320,7 @@ impl<'a> WriterFlow<'a> {
     }
 
     fn check_mapping_target(&mut self) -> Option<RedirectDecision> {
-        for mapping in &self.caller_mappings {
+        for mapping in self.caller_mappings.iter() {
             if self.resolved_path == mapping.final_path
                 || paths::starts_with(&self.resolved_path, &format!("{}/", mapping.final_path))
             {

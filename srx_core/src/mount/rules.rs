@@ -1,8 +1,15 @@
 use super::MountPlanner;
 use crate::platform::{fs, paths};
+use std::collections::HashMap;
 use std::fs as std_fs;
+use std::rc::Rc;
 
 pub(super) const REAL_PATH_WILDCARD_EXPAND_LIMIT: usize = 512;
+
+struct DirectoryEntries {
+    entries: Option<std_fs::ReadDir>,
+    names: Vec<Rc<str>>,
+}
 
 impl MountPlanner {
     // 按应用当前视图展开规则，通配符只匹配此刻已存在的目录；结果已排序去重
@@ -14,6 +21,7 @@ impl MountPlanner {
     ) -> Vec<String> {
         let storage_prefix = format!("{}/", storage_path);
         let mut expanded_paths = Vec::new();
+        let mut directories = HashMap::new();
         for rule in rules {
             let resolved =
                 self.resolve_user_path(&self.resolve_placeholders(&self.normalize_path(rule)));
@@ -24,7 +32,12 @@ impl MountPlanner {
                 expanded_paths.push(resolved);
                 continue;
             }
-            let expanded = Self::expand_real_path_wildcard(&resolved, storage_path, storage_path);
+            let expanded = Self::expand_real_path_wildcard_with_cache(
+                &resolved,
+                storage_path,
+                storage_path,
+                &mut directories,
+            );
             if expanded.len() >= REAL_PATH_WILDCARD_EXPAND_LIMIT {
                 log::warn!(
                     "{} wildcard limit path={} limit={}",
@@ -45,6 +58,20 @@ impl MountPlanner {
         storage_path: &str,
         real_base_path: &str,
     ) -> Vec<String> {
+        Self::expand_real_path_wildcard_with_cache(
+            rule_path,
+            storage_path,
+            real_base_path,
+            &mut HashMap::new(),
+        )
+    }
+
+    fn expand_real_path_wildcard_with_cache(
+        rule_path: &str,
+        storage_path: &str,
+        real_base_path: &str,
+        directories: &mut HashMap<String, DirectoryEntries>,
+    ) -> Vec<String> {
         let Some(mut relative) = rule_path.strip_prefix(storage_path) else {
             return Vec::new();
         };
@@ -64,7 +91,16 @@ impl MountPlanner {
         }
 
         let mut expanded = Vec::new();
-        Self::expand_real_path_segments(real_base_path, storage_path, &segments, 0, &mut expanded);
+        Self::expand_real_path_segments(
+            real_base_path,
+            storage_path,
+            &segments,
+            0,
+            &mut expanded,
+            directories,
+        );
+        // 未完成的枚举仅在结果截断时出现，跨规则只复用完整快照，避免累积打开的目录。
+        directories.retain(|_, directory| directory.entries.is_none());
         expanded.sort();
         expanded.dedup();
         expanded
@@ -76,6 +112,7 @@ impl MountPlanner {
         segments: &[&str],
         index: usize,
         expanded: &mut Vec<String>,
+        directories: &mut HashMap<String, DirectoryEntries>,
     ) {
         if expanded.len() >= REAL_PATH_WILDCARD_EXPAND_LIMIT {
             return;
@@ -90,21 +127,15 @@ impl MountPlanner {
 
         let segment = segments[index];
         if has_path_wildcard(segment) {
-            let Ok(entries) = std_fs::read_dir(real_current) else {
-                return;
-            };
-            for entry in entries.flatten() {
+            let mut directory_index = 0;
+            loop {
                 if expanded.len() >= REAL_PATH_WILDCARD_EXPAND_LIMIT {
                     return;
                 }
-                let Ok(file_type) = entry.file_type() else {
-                    continue;
+                let Some(name) = directory_name_at(directories, real_current, directory_index) else {
+                    break;
                 };
-                if !file_type.is_dir() || file_type.is_symlink() {
-                    continue;
-                }
-
-                let name = entry.file_name().to_string_lossy().to_string();
+                directory_index += 1;
                 if !paths::matches(segment, &name, false) {
                     continue;
                 }
@@ -117,6 +148,7 @@ impl MountPlanner {
                     segments,
                     index + 1,
                     expanded,
+                    directories,
                 );
             }
             return;
@@ -127,8 +159,51 @@ impl MountPlanner {
             return;
         }
         let storage_next = paths::join(storage_current, segment);
-        Self::expand_real_path_segments(&real_next, &storage_next, segments, index + 1, expanded);
+        Self::expand_real_path_segments(
+            &real_next,
+            &storage_next,
+            segments,
+            index + 1,
+            expanded,
+            directories,
+        );
     }
+}
+
+fn directory_name_at(
+    directories: &mut HashMap<String, DirectoryEntries>,
+    path: &str,
+    index: usize,
+) -> Option<Rc<str>> {
+    if !directories.contains_key(path) {
+        let entries = std_fs::read_dir(path).ok()?;
+        directories.insert(
+            path.to_string(),
+            DirectoryEntries {
+                entries: Some(entries),
+                names: Vec::new(),
+            },
+        );
+    }
+    let directory = directories.get_mut(path)?;
+    if let Some(name) = directory.names.get(index) {
+        return Some(Rc::clone(name));
+    }
+    // 保留未读完的枚举位置，达到结果上限时不额外扫描剩余 entry。
+    let entries = directory.entries.as_mut()?;
+    for entry in entries.flatten() {
+        let Ok(file_type) = entry.file_type() else {
+            continue;
+        };
+        if !file_type.is_dir() || file_type.is_symlink() {
+            continue;
+        }
+        let name: Rc<str> = Rc::from(entry.file_name().to_string_lossy().as_ref());
+        directory.names.push(Rc::clone(&name));
+        return Some(name);
+    }
+    directory.entries = None;
+    None
 }
 
 pub(super) fn reduce_real_path_rules(rules: Vec<String>) -> Vec<String> {

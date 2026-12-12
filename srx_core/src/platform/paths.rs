@@ -1,35 +1,42 @@
+use std::borrow::Cow;
 use std::string::String;
 
-// 合并斜杠、去尾斜杠，再逐层解析存储别名
 pub fn normalize(path: &str) -> String {
-    if path.is_empty() {
-        return path.to_string();
-    }
+    normalize_cow(path).into_owned()
+}
+
+// 合并斜杠、去尾斜杠后，各存储别名只会命中一种前缀。
+pub fn normalize_cow(path: &str) -> Cow<'_, str> {
+    let result = normalize_slashes(path);
+    let alias = resolve_sdcard_alias(&result)
+        .or_else(|| resolve_self_primary_alias(&result))
+        .or_else(|| resolve_mnt_user_primary_alias(&result))
+        .or_else(|| resolve_mnt_runtime_alias(&result))
+        .or_else(|| resolve_mnt_emulated_alias(&result))
+        .or_else(|| resolve_data_media_alias(&result));
+    alias.map(Cow::Owned).unwrap_or(result)
+}
+
+fn normalize_slashes(path: &str) -> Cow<'_, str> {
+    let Some(first_duplicate) = path.find("//") else {
+        if path.len() > 1 && path.ends_with('/') {
+            return Cow::Borrowed(&path[..path.len() - 1]);
+        }
+        return Cow::Borrowed(path);
+    };
 
     let mut result = String::with_capacity(path.len());
-    let mut is_last_slash = false;
-    for ch in path.chars() {
-        if ch == '/' {
-            if !is_last_slash {
-                result.push('/');
-                is_last_slash = true;
-            }
-        } else {
-            result.push(ch);
-            is_last_slash = false;
-        }
+    result.push_str(&path[..first_duplicate]);
+    let mut remaining = &path[first_duplicate..];
+    while let Some(slash) = remaining.find('/') {
+        result.push_str(&remaining[..=slash]);
+        remaining = remaining[slash + 1..].trim_start_matches('/');
     }
-
+    result.push_str(remaining);
     if result.len() > 1 && result.ends_with('/') {
         result.pop();
     }
-
-    let result = resolve_sdcard_alias(&result);
-    let result = resolve_self_primary_alias(&result);
-    let result = resolve_mnt_user_primary_alias(&result);
-    let result = resolve_mnt_runtime_alias(&result);
-    let result = resolve_mnt_emulated_alias(&result);
-    resolve_data_media_alias(&result)
+    Cow::Owned(result)
 }
 
 pub fn resolve_user_path(path: &str, user_id: i32) -> String {
@@ -289,104 +296,41 @@ pub fn is_storage_path(path: &str) -> bool {
 }
 
 // /sdcard -> /storage/emulated/0
-fn resolve_sdcard_alias(path: &str) -> String {
-    if let Some(suffix) = path.strip_prefix("/sdcard") {
-        return format!("/storage/emulated/0{}", suffix);
-    }
-    path.to_string()
+fn resolve_sdcard_alias(path: &str) -> Option<String> {
+    path.strip_prefix("/sdcard")
+        .map(|suffix| format!("/storage/emulated/0{}", suffix))
 }
 
 // /storage/self/primary -> /storage/emulated/0
-fn resolve_self_primary_alias(path: &str) -> String {
-    const PREFIX: &str = "/storage/self/primary";
-    if let Some(suffix) = path.strip_prefix(PREFIX) {
-        return format!("/storage/emulated/0{}", suffix);
-    }
-    path.to_string()
+fn resolve_self_primary_alias(path: &str) -> Option<String> {
+    path.strip_prefix("/storage/self/primary")
+        .map(|suffix| format!("/storage/emulated/0{}", suffix))
 }
 
 // /mnt/user/N/primary -> /storage/emulated/N
-fn resolve_mnt_user_primary_alias(path: &str) -> String {
-    const PREFIX: &str = "/mnt/user/";
-    if !path.starts_with(PREFIX) {
-        return path.to_string();
+fn resolve_mnt_user_primary_alias(path: &str) -> Option<String> {
+    let relative = path.strip_prefix("/mnt/user/")?;
+    let (user_id, suffix) = relative.split_once('/')?;
+    if user_id.is_empty() || !user_id.bytes().all(|ch| ch.is_ascii_digit()) {
+        return None;
     }
-
-    let user_start = PREFIX.len();
-    let user_end = match path[user_start..].find('/') {
-        Some(idx) => user_start + idx,
-        None => return path.to_string(),
-    };
-    if user_start >= user_end {
-        return path.to_string();
-    }
-
-    if !path[user_start..user_end]
-        .chars()
-        .all(|c| c.is_ascii_digit())
-    {
-        return path.to_string();
-    }
-
-    const PRIMARY_SEGMENT: &str = "/primary";
-    if !path[user_end..].starts_with(PRIMARY_SEGMENT) {
-        return path.to_string();
-    }
-
-    let user_id = &path[user_start..user_end];
-    format!(
-        "/storage/emulated/{}{}",
-        user_id,
-        &path[user_end + PRIMARY_SEGMENT.len()..]
-    )
+    let suffix = suffix.strip_prefix("primary")?;
+    Some(format!("/storage/emulated/{}{}", user_id, suffix))
 }
 
 // /mnt/runtime/{default,read,write,full}/emulated/N -> /storage/emulated/N
-fn resolve_mnt_runtime_alias(path: &str) -> String {
-    const PREFIX: &str = "/mnt/runtime/";
-    if !path.starts_with(PREFIX) {
-        return path.to_string();
+fn resolve_mnt_runtime_alias(path: &str) -> Option<String> {
+    let relative = path.strip_prefix("/mnt/runtime/")?;
+    let (tier, suffix) = relative.split_once('/')?;
+    if !matches!(tier, "default" | "read" | "write" | "full") {
+        return None;
     }
-
-    let tier_start = PREFIX.len();
-    let tier_end = match path[tier_start..].find('/') {
-        Some(idx) => tier_start + idx,
-        None => return path.to_string(),
-    };
-    let tier = &path[tier_start..tier_end];
-    if tier != "default" && tier != "read" && tier != "write" && tier != "full" {
-        return path.to_string();
-    }
-
-    const EMULATED_SEGMENT: &str = "/emulated/";
-    if !path[tier_end..].starts_with(EMULATED_SEGMENT) {
-        return path.to_string();
-    }
-
-    let user_start = tier_end + EMULATED_SEGMENT.len();
-    let user_end = match path[user_start..].find('/') {
-        Some(idx) => user_start + idx,
-        None => path.len(),
-    };
-    if user_start >= user_end {
-        return path.to_string();
-    }
-    if !path[user_start..user_end]
-        .chars()
-        .all(|c| c.is_ascii_digit())
-    {
-        return path.to_string();
-    }
-
-    let user_id = &path[user_start..user_end];
-    if user_end == path.len() {
-        return format!("/storage/emulated/{}", user_id);
-    }
-    format!("/storage/emulated/{}{}", user_id, &path[user_end..])
+    let suffix = suffix.strip_prefix("emulated/")?;
+    resolve_emulated_user_suffix(suffix)
 }
 
 // /mnt/{user,installer,androidwritable,pass_through}/OWNER/emulated/N -> /storage/emulated/N
-fn resolve_mnt_emulated_alias(path: &str) -> String {
+fn resolve_mnt_emulated_alias(path: &str) -> Option<String> {
     const PREFIXES: [&str; 4] = [
         "/mnt/user/",
         "/mnt/installer/",
@@ -394,81 +338,26 @@ fn resolve_mnt_emulated_alias(path: &str) -> String {
         "/mnt/pass_through/",
     ];
 
-    let matched_prefix = PREFIXES.iter().find(|prefix| path.starts_with(*prefix));
-    let Some(prefix) = matched_prefix else {
-        return path.to_string();
-    };
-
-    let prefix_len = prefix.len();
-    let owner_start = prefix_len;
-    let owner_end = match path[owner_start..].find('/') {
-        Some(idx) => owner_start + idx,
-        None => return path.to_string(),
-    };
-    if owner_start >= owner_end {
-        return path.to_string();
+    let relative = PREFIXES.iter().find_map(|prefix| path.strip_prefix(*prefix))?;
+    let (owner_id, suffix) = relative.split_once('/')?;
+    if owner_id.is_empty() || !owner_id.bytes().all(|ch| ch.is_ascii_digit()) {
+        return None;
     }
-    if !path[owner_start..owner_end]
-        .chars()
-        .all(|c| c.is_ascii_digit())
-    {
-        return path.to_string();
-    }
-
-    const EMULATED_SEGMENT: &str = "/emulated/";
-    if !path[owner_end..].starts_with(EMULATED_SEGMENT) {
-        return path.to_string();
-    }
-
-    let user_start = owner_end + EMULATED_SEGMENT.len();
-    let user_end = match path[user_start..].find('/') {
-        Some(idx) => user_start + idx,
-        None => path.len(),
-    };
-    if user_start >= user_end {
-        return path.to_string();
-    }
-    if !path[user_start..user_end]
-        .chars()
-        .all(|c| c.is_ascii_digit())
-    {
-        return path.to_string();
-    }
-
-    let user_id = &path[user_start..user_end];
-    if user_end == path.len() {
-        return format!("/storage/emulated/{}", user_id);
-    }
-    format!("/storage/emulated/{}{}", user_id, &path[user_end..])
+    let suffix = suffix.strip_prefix("emulated/")?;
+    resolve_emulated_user_suffix(suffix)
 }
 
 // /data/media/N -> /storage/emulated/N
-fn resolve_data_media_alias(path: &str) -> String {
-    const PREFIX: &str = "/data/media/";
-    if !path.starts_with(PREFIX) {
-        return path.to_string();
-    }
+fn resolve_data_media_alias(path: &str) -> Option<String> {
+    resolve_emulated_user_suffix(path.strip_prefix("/data/media/")?)
+}
 
-    let user_start = PREFIX.len();
-    let user_end = match path[user_start..].find('/') {
-        Some(idx) => user_start + idx,
-        None => path.len(),
-    };
-    if user_start >= user_end {
-        return path.to_string();
+fn resolve_emulated_user_suffix(suffix: &str) -> Option<String> {
+    let user_id = suffix.split('/').next()?;
+    if user_id.is_empty() || !user_id.bytes().all(|ch| ch.is_ascii_digit()) {
+        return None;
     }
-    if !path[user_start..user_end]
-        .chars()
-        .all(|c| c.is_ascii_digit())
-    {
-        return path.to_string();
-    }
-
-    let user_id = &path[user_start..user_end];
-    if user_end == path.len() {
-        return format!("/storage/emulated/{}", user_id);
-    }
-    format!("/storage/emulated/{}{}", user_id, &path[user_end..])
+    Some(format!("/storage/emulated/{}", suffix))
 }
 
 // 解析 /storage/emulated/<user_id>/... 中的 user_id，失败返回 -1

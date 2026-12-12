@@ -45,10 +45,10 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.graphics.drawable.toBitmap
-import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.repeatOnLifecycle
+import androidx.lifecycle.viewmodel.compose.viewModel
 import com.storage.redirect.x.R
 import top.yukonga.miuix.kmp.basic.DropdownDefaults
 import top.yukonga.miuix.kmp.basic.DropdownImpl
@@ -70,8 +70,8 @@ import com.storage.redirect.x.ui.component.SrxScaffold
 import com.storage.redirect.x.ui.component.SrxTopAppBar
 import com.storage.redirect.x.ui.component.StatusTag
 import com.storage.redirect.x.ui.icon.AppIcons
-import com.storage.redirect.x.ui.util.topBarSurface
 import com.storage.redirect.x.ui.navigation.LocalPageActive
+import com.storage.redirect.x.ui.util.topBarSurface
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import top.yukonga.miuix.kmp.basic.Card
@@ -99,8 +99,8 @@ private const val MONITOR_UID_RANGE = 100000
 
 @Composable
 fun FileMonitorPage(
-    monitorViewModel: FileMonitorViewModel = viewModel(),
     isActive: Boolean = true,
+    monitorViewModel: FileMonitorViewModel = viewModel(),
     bottomInnerPadding: Dp = 0.dp,
     onMenuStateChange: (Boolean) -> Unit = {},
     onEntryClick: ((packageName: String, appName: String, userId: Int) -> Unit)? = null,

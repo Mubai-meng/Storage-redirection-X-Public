@@ -3,6 +3,7 @@ package com.storage.redirect.x.ui.page
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.RowScope
@@ -13,6 +14,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyListScope
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
@@ -30,18 +32,21 @@ import androidx.compose.ui.unit.sp
 import com.storage.redirect.x.R
 import com.storage.redirect.x.data.model.PathValidationResult
 import com.storage.redirect.x.data.model.RealPathRuleMode
+import com.storage.redirect.x.data.model.StoragePathMapping
 import com.storage.redirect.x.ui.component.PAGE_GROUP_GAP
 import com.storage.redirect.x.ui.component.STATUS_DENIED_COLOR
 import com.storage.redirect.x.ui.component.STATUS_READONLY_COLOR
 import com.storage.redirect.x.ui.component.StatusTag
 import com.storage.redirect.x.ui.icon.AppIcons
 import top.yukonga.miuix.kmp.basic.Card
+import top.yukonga.miuix.kmp.basic.CardDefaults
 import top.yukonga.miuix.kmp.basic.HorizontalDivider
 import top.yukonga.miuix.kmp.basic.Icon
 import com.storage.redirect.x.ui.component.SrxIconButton as IconButton
 import top.yukonga.miuix.kmp.basic.SmallTitle
 import top.yukonga.miuix.kmp.basic.Text
 import top.yukonga.miuix.kmp.theme.MiuixTheme
+import top.yukonga.miuix.kmp.squircle.squircleClip
 
 // 规则配置页与模板编辑页共用：区块标题 + 规则卡片 + 卡片底部操作行
 private val RULE_CARD_CONTENT_PADDING = 16.dp
@@ -223,7 +228,7 @@ internal fun LazyListScope.rulePathSection(
     onEdit: ((Int) -> Unit)? = null,
     onDelete: (Int) -> Unit,
 ) {
-    item {
+    item(key = "$addTestTag/title", contentType = "rule_title") {
         RuleSectionTitle(
             title = stringResource(
                 R.string.rule_config_section_count,
@@ -232,20 +237,26 @@ internal fun LazyListScope.rulePathSection(
             ),
         )
     }
-    item {
-        Card(modifier = Modifier.fillMaxWidth()) {
-            if (paths.isEmpty()) {
+    if (paths.isEmpty()) {
+        item(key = "$addTestTag/empty", contentType = "rule_empty") {
+            RuleCardSlice(isFirst = true) {
                 RuleEmptyRow(stringResource(emptyTextResId))
             }
-            paths.forEach { (index, path) ->
-                AllowedPathRow(
-                    path = path,
-                    onDelete = { onDelete(index) },
-                    onEdit = onEdit?.let { edit -> { edit(index) } },
-                    modifier = if (itemTagPrefix == null) Modifier
-                    else Modifier.testTag("${itemTagPrefix}_$index"),
-                )
-            }
+        }
+    }
+    itemsIndexed(paths, key = { _, path -> "$addTestTag/path/${path.index}" }, contentType = { _, _ -> "rule_path" }) { rowIndex, (index, path) ->
+        RuleCardSlice(isFirst = rowIndex == 0) {
+            AllowedPathRow(
+                path = path,
+                onDelete = { onDelete(index) },
+                onEdit = onEdit?.let { edit -> { edit(index) } },
+                modifier = if (itemTagPrefix == null) Modifier
+                else Modifier.testTag("${itemTagPrefix}_$index"),
+            )
+        }
+    }
+    item(key = "$addTestTag/action", contentType = "rule_action") {
+        RuleCardSlice(isLast = true) {
             CardActionRow {
                 CardActionButton(
                     icon = AppIcons.Add,
@@ -256,6 +267,75 @@ internal fun LazyListScope.rulePathSection(
             }
         }
     }
+}
+
+internal fun LazyListScope.ruleMappingSection(
+    mappings: List<StoragePathMapping>,
+    addTestTag: String,
+    itemTagPrefix: String? = null,
+    onAdd: () -> Unit,
+    onEdit: (Int) -> Unit,
+    onDelete: (Int) -> Unit,
+) {
+    item(key = "$addTestTag/title", contentType = "rule_title") {
+        RuleSectionTitle(
+            title = stringResource(
+                R.string.rule_config_section_count,
+                stringResource(R.string.rule_config_path_mappings),
+                mappings.size,
+            ),
+        )
+    }
+    if (mappings.isEmpty()) {
+        item(key = "$addTestTag/empty", contentType = "rule_empty") {
+            RuleCardSlice(isFirst = true) {
+                RuleEmptyRow(stringResource(R.string.rule_config_no_mappings))
+            }
+        }
+    }
+    itemsIndexed(mappings, key = { index, _ -> "$addTestTag/mapping/$index" }, contentType = { _, _ -> "rule_mapping" }) { index, mapping ->
+        RuleCardSlice(isFirst = index == 0) {
+            PathMappingRow(
+                requestPath = mapping.requestPath,
+                finalPath = mapping.finalPath,
+                onEdit = { onEdit(index) },
+                onDelete = { onDelete(index) },
+                modifier = if (itemTagPrefix == null) Modifier
+                else Modifier.testTag("${itemTagPrefix}_$index"),
+            )
+        }
+    }
+    item(key = "$addTestTag/action", contentType = "rule_action") {
+        RuleCardSlice(isLast = true) {
+            CardActionRow {
+                CardActionButton(
+                    icon = AppIcons.Add,
+                    text = stringResource(R.string.rule_config_add_mapping),
+                    onClick = onAdd,
+                    modifier = Modifier.testTag(addTestTag),
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun RuleCardSlice(
+    isFirst: Boolean = false,
+    isLast: Boolean = false,
+    content: @Composable ColumnScope.() -> Unit,
+) {
+    val modifier = Modifier.fillMaxWidth()
+    Card(
+        modifier = if (isFirst || isLast) modifier.squircleClip(
+            topStart = if (isFirst) CardDefaults.CornerRadius else 0.dp,
+            topEnd = if (isFirst) CardDefaults.CornerRadius else 0.dp,
+            bottomEnd = if (isLast) CardDefaults.CornerRadius else 0.dp,
+            bottomStart = if (isLast) CardDefaults.CornerRadius else 0.dp,
+        ) else modifier,
+        cornerRadius = 0.dp,
+        content = content,
+    )
 }
 
 internal fun resolvePathValidationErrorResId(result: PathValidationResult): Int {

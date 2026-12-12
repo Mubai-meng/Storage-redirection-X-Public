@@ -259,16 +259,20 @@ fun RuleConfigPage(
     val appConfig = config.getAppConfig(packageName)
     val allowedPaths = appConfig?.allowedRealPaths ?: emptyList()
     // 三类规则共用一个列表存储，界面按前缀分区展示；index 保持完整列表下标供删除使用
-    val allowPaths = allowedPaths.withIndex().filter { (_, path) ->
-        when (RealPathRuleMode.of(path)) {
-            RealPathRuleMode.Allow, RealPathRuleMode.Exclude -> true
-            else -> false
+    val allowPaths = remember(allowedPaths) {
+        allowedPaths.withIndex().filter { (_, path) ->
+            when (RealPathRuleMode.of(path)) {
+                RealPathRuleMode.Allow, RealPathRuleMode.Exclude -> true
+                else -> false
+            }
         }
     }
-    val readonlyPaths = allowedPaths.withIndex()
-        .filter { (_, path) -> RealPathRuleMode.of(path) == RealPathRuleMode.ReadOnly }
-    val deniedPaths = allowedPaths.withIndex()
-        .filter { (_, path) -> RealPathRuleMode.of(path) == RealPathRuleMode.Denied }
+    val readonlyPaths = remember(allowedPaths) {
+        allowedPaths.withIndex().filter { (_, path) -> RealPathRuleMode.of(path) == RealPathRuleMode.ReadOnly }
+    }
+    val deniedPaths = remember(allowedPaths) {
+        allowedPaths.withIndex().filter { (_, path) -> RealPathRuleMode.of(path) == RealPathRuleMode.Denied }
+    }
     val pathMappings = appConfig?.pathMappings ?: emptyList()
     val isRedirected = config.redirectApps.contains(packageName)
 
@@ -330,11 +334,7 @@ fun RuleConfigPage(
                     if (validPaths.isEmpty()) {
                         Toast.makeText(context, R.string.rule_config_browser_invalid_path, Toast.LENGTH_SHORT).show()
                     } else {
-                        var nextConfig = config
-                        for (path in validPaths) {
-                            nextConfig = nextConfig.addAllowedRealPath(packageName, path)
-                        }
-                        saveConfig(nextConfig)
+                        saveConfig(config.addAllowedRealPaths(packageName, validPaths))
                         if (validPaths.size < paths.size) {
                             Toast.makeText(context, R.string.rule_config_paths_partially_invalid, Toast.LENGTH_SHORT).show()
                         }
@@ -355,8 +355,10 @@ fun RuleConfigPage(
                         IconButton(
                             onClick = {
                                 clearTemplateSelection()
-                                templates = templateRepo.loadTemplates()
-                                showTemplatePicker.value = true
+                                scope.launch {
+                                    templates = templateRepo.loadTemplates()
+                                    showTemplatePicker.value = true
+                                }
                             },
                             enabled = !isLoading,
                             modifier = Modifier.testTag("rule_config_apply_template"),
@@ -499,54 +501,29 @@ fun RuleConfigPage(
                         },
                     )
 
-                    // 路径映射
-                    item {
-                        RuleSectionTitle(
-                            title = stringResource(
-                                R.string.rule_config_section_count,
-                                stringResource(R.string.rule_config_path_mappings),
-                                pathMappings.size,
-                            ),
-                        )
-                    }
-                    item {
-                        Card(modifier = Modifier.fillMaxWidth()) {
-                            if (pathMappings.isEmpty()) {
-                                RuleEmptyRow(stringResource(R.string.rule_config_no_mappings))
-                            }
-                            pathMappings.forEachIndexed { index, mapping ->
-                                PathMappingRow(
-                                    requestPath = mapping.requestPath,
-                                    finalPath = mapping.finalPath,
-                                    onEdit = {
-                                        editingMappingIndex = index
-                                        dialogMappingRequestPathInput = mapping.requestPath
-                                        dialogMappingFinalPathInput = mapping.finalPath
-                                        mappingDialogErrorResId = null
-                                        showMappingDialog.value = true
-                                    },
-                                    onDelete = {
-                                        deleteTarget = DeleteTarget.Mapping(index)
-                                        showDeleteDialog.value = true
-                                    },
-                                )
-                            }
-                            CardActionRow {
-                                CardActionButton(
-                                    icon = AppIcons.Add,
-                                    text = stringResource(R.string.rule_config_add_mapping),
-                                    onClick = {
-                                        editingMappingIndex = null
-                                        dialogMappingRequestPathInput = ""
-                                        dialogMappingFinalPathInput = ""
-                                        mappingDialogErrorResId = null
-                                        showMappingDialog.value = true
-                                    },
-                                    modifier = Modifier.testTag("rule_config_add_mapping"),
-                                )
-                            }
-                        }
-                    }
+                    ruleMappingSection(
+                        mappings = pathMappings,
+                        addTestTag = "rule_config_add_mapping",
+                        onAdd = {
+                            editingMappingIndex = null
+                            dialogMappingRequestPathInput = ""
+                            dialogMappingFinalPathInput = ""
+                            mappingDialogErrorResId = null
+                            showMappingDialog.value = true
+                        },
+                        onEdit = { index ->
+                            val mapping = pathMappings[index]
+                            editingMappingIndex = index
+                            dialogMappingRequestPathInput = mapping.requestPath
+                            dialogMappingFinalPathInput = mapping.finalPath
+                            mappingDialogErrorResId = null
+                            showMappingDialog.value = true
+                        },
+                        onDelete = { index ->
+                            deleteTarget = DeleteTarget.Mapping(index)
+                            showDeleteDialog.value = true
+                        },
+                    )
 
                     // 提示信息
                     item {
@@ -733,8 +710,10 @@ fun RuleConfigPage(
                     return@DialogButtonRow false
                 }
                 val currentConfig = config.getAppConfig(packageName) ?: return@DialogButtonRow false
-                templateRepo.saveTemplate(templateRepo.createTemplateFromApp(templateName, currentConfig))
-                Toast.makeText(context, R.string.templates_saved, Toast.LENGTH_SHORT).show()
+                scope.launch {
+                    templateRepo.saveTemplate(templateRepo.createTemplateFromApp(templateName, currentConfig))
+                    Toast.makeText(context, R.string.templates_saved, Toast.LENGTH_SHORT).show()
+                }
                 true
             },
         )

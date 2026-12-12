@@ -83,12 +83,15 @@ data class RedirectConfig(
     }
 
     // 添加允许访问的真实路径
-    fun addAllowedRealPath(packageName: String, path: String): RedirectConfig {
+    fun addAllowedRealPath(packageName: String, path: String): RedirectConfig =
+        addAllowedRealPaths(packageName, listOf(path))
+
+    fun addAllowedRealPaths(packageName: String, paths: List<String>): RedirectConfig {
         val existing = getAppConfig(packageName)
         val newConfig = existing?.copy(
-            allowedRealPaths = existing.allowedRealPaths + path
+            allowedRealPaths = existing.allowedRealPaths + paths
         ) ?: AppRedirectConfig(
-            packageName = packageName, isEnabled = true, allowedRealPaths = listOf(path)
+            packageName = packageName, isEnabled = true, allowedRealPaths = paths
         )
         return updateAppConfig(newConfig)
     }
@@ -164,12 +167,13 @@ data class RedirectConfig(
         fun normalizeAllowedPaths(paths: List<String>): List<String> {
             val rulesByPath = paths.mapNotNull { normalizeAllowedPath(it) }
                 .associateBy { it.drop(RealPathRuleMode.of(it).prefix.length).lowercase() }
-            val keptRules = mutableListOf(ANDROID_DIRECTORY to RealPathRuleMode.Allow)
+            val keptRules = mutableListOf(PathRulePattern(ANDROID_DIRECTORY, RealPathRuleMode.Allow))
             for (rule in rulesByPath.values.sortedBy { it.count { c -> c == '/' } }) {
                 val mode = RealPathRuleMode.of(rule)
                 val path = rule.drop(mode.prefix.length)
                 // 按深度加入，最后一个匹配的就是最近的祖先；通配符规则无法静态判断，原样保留
-                val ancestorMode = keptRules.lastOrNull { isPathCoveredBy(path, it.first) }?.second
+                val pattern = PathRulePattern(path, mode)
+                val ancestorMode = keptRules.lastOrNull { it.covers(pattern.segments) }?.mode
                 val isEffective = containsWildcard(path) || when (mode) {
                     // 祖先已恢复则重复，祖先为只读则一起只读，祖先被排除或不可访问则被遮住
                     RealPathRuleMode.Allow -> ancestorMode == null
@@ -181,25 +185,34 @@ data class RedirectConfig(
                     // 不可访问覆盖祖先规则，祖先也不可访问时子规则重复
                     RealPathRuleMode.Denied -> ancestorMode != RealPathRuleMode.Denied
                 }
-                if (isEffective) keptRules += path to mode
+                if (isEffective) keptRules += pattern
             }
-            return keptRules.drop(1).map { (path, mode) -> mode.prefix + path }.sorted()
+            return keptRules.drop(1).map { it.mode.prefix + it.path }.sorted()
         }
 
-        // 祖先或同一路径；祖先可以是通配符规则，存储按大小写不敏感处理
-        private fun isPathCoveredBy(path: String, ancestor: String): Boolean {
+        // 普通片段直接比较，通配符片段在本次归一化中只编译一次。
+        private class PathRulePattern(val path: String, val mode: RealPathRuleMode) {
             val segments = path.split('/')
-            val ancestorSegments = ancestor.split('/')
-            if (ancestorSegments.size > segments.size) return false
-            return ancestorSegments.zip(segments).all { (pattern, segment) ->
-                val regex = pattern.map { c ->
-                    when (c) {
-                        '*' -> ".*"
-                        '?' -> "."
-                        else -> Regex.escape(c.toString())
-                    }
-                }.joinToString("")
-                Regex(regex, RegexOption.IGNORE_CASE).matches(segment)
+            private val patterns = segments.map { segment ->
+                if (!containsWildcard(segment)) null
+                else Regex(
+                    segment.map { c ->
+                        when (c) {
+                            '*' -> ".*"
+                            '?' -> "."
+                            else -> Regex.escape(c.toString())
+                        }
+                    }.joinToString(""),
+                    RegexOption.IGNORE_CASE,
+                )
+            }
+
+            fun covers(pathSegments: List<String>): Boolean {
+                if (segments.size > pathSegments.size) return false
+                return segments.indices.all { index ->
+                    patterns[index]?.matches(pathSegments[index])
+                        ?: segments[index].equals(pathSegments[index], ignoreCase = true)
+                }
             }
         }
 

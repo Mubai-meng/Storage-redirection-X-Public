@@ -1,10 +1,11 @@
-// 从 /proc/self/maps 与 APK ZIP entry 抽取 libfuse_jni.so 的完整 ELF 镜像
-// MediaProvider 把 libfuse_jni 内嵌在 APK 里（uncompressed entry），dlopen 仅映射代码段
+// 以动态链接器的加载实例定位 libfuse_jni.so，再读取完整文件与调试符号
 
 use crate::platform::gnu_debugdata;
+use std::ffi::{CStr, c_void};
 use std::fs::File;
 use std::io::{Read, Seek, SeekFrom};
 use std::mem::size_of;
+use std::ops::Range;
 use std::sync::OnceLock;
 
 const ZIP_LOCAL_HEADER_MAGIC: u32 = 0x04034b50;
@@ -38,19 +39,6 @@ struct Elf64Ehdr {
     e_shentsize: u16,
     e_shnum: u16,
     e_shstrndx: u16,
-}
-
-#[repr(C)]
-#[derive(Clone, Copy)]
-struct Elf64Phdr {
-    p_type: u32,
-    p_flags: u32,
-    p_offset: u64,
-    p_vaddr: u64,
-    p_paddr: u64,
-    p_filesz: u64,
-    p_memsz: u64,
-    p_align: u64,
 }
 
 #[repr(C)]
@@ -95,41 +83,41 @@ struct Elf64Rel {
 }
 
 const PT_LOAD: u32 = 1;
+const PF_X: u32 = 1;
 
 pub struct FuseJniImage {
     pub load_bias: usize,
     image: Vec<u8>,
+    segments: Vec<LoadedSegment>,
     debug_image: OnceLock<Option<Vec<u8>>>,
 }
 
 impl FuseJniImage {
     pub fn locate() -> Option<Self> {
+        let module = find_loaded_module()?;
         let mappings = read_mappings()?;
-        for mapping in &mappings {
-            if mapping.path.ends_with("/libfuse_jni.so")
-                && let Ok(image) = std::fs::read(&mapping.path)
-                && image.starts_with(&ELF_MAGIC)
-            {
-                let bias = compute_bias_from_file(&mapping.path, &mappings)?;
-                return Some(Self {
-                    load_bias: bias,
-                    image,
-                    debug_image: OnceLock::new(),
-                });
-            }
-        }
-        for mapping in &mappings {
-            if !mapping.path.contains("MediaProvider") || !mapping.path.ends_with(".apk") {
-                continue;
-            }
-            if let Some(img) = try_load_apk_entry(mapping, &mappings) {
-                return Some(img);
-            }
-        }
-        None
+        let mapping = mappings
+            .iter()
+            .find(|mapping| (mapping.start..mapping.end).contains(&module.header_address))?;
+        let image = read_loaded_module_image(mapping, module.header_address)?;
+        parse_ehdr(&image)?;
+        Some(Self {
+            load_bias: module.load_bias,
+            image,
+            segments: module.segments,
+            debug_image: OnceLock::new(),
+        })
     }
 
     pub fn find_symbol(&self, name: &[u8]) -> Option<usize> {
+        let address = self.lookup_symbol(name)?;
+        self.segments
+            .iter()
+            .any(|segment| segment.is_executable && segment.range.contains(&address))
+            .then_some(address)
+    }
+
+    fn lookup_symbol(&self, name: &[u8]) -> Option<usize> {
         let ehdr = parse_ehdr(&self.image)?;
         if let Some(addr) = lookup_in_image(&self.image, &ehdr, self.load_bias, name, true) {
             return Some(addr);
@@ -221,8 +209,16 @@ impl FuseJniImage {
                 let Some(sym_name) = read_c_bytes(strtab, sym.st_name as usize) else {
                     continue;
                 };
-                if sym_name == name {
-                    slots.push(self.load_bias + r_offset as usize);
+                if sym_name == name
+                    && let Some(address) = self.load_bias.checked_add(r_offset as usize)
+                    && self.segments.iter().any(|segment| {
+                        segment.range.contains(&address)
+                            && address
+                                .checked_add(size_of::<usize>())
+                                .is_some_and(|end| end <= segment.range.end)
+                    })
+                {
+                    slots.push(address);
                 }
             }
         }
@@ -234,8 +230,96 @@ impl FuseJniImage {
 
 struct Mapping {
     start: usize,
+    end: usize,
     offset: usize,
     path: String,
+}
+
+struct LoadedSegment {
+    range: Range<usize>,
+    is_executable: bool,
+}
+
+struct LoadedModule {
+    load_bias: usize,
+    header_address: usize,
+    segments: Vec<LoadedSegment>,
+}
+
+fn find_loaded_module() -> Option<LoadedModule> {
+    let mut module = None;
+    unsafe {
+        libc::dl_iterate_phdr(
+            Some(find_loaded_module_callback),
+            &mut module as *mut Option<LoadedModule> as *mut c_void,
+        );
+    }
+    module
+}
+
+unsafe extern "C" fn find_loaded_module_callback(
+    info: *mut libc::dl_phdr_info,
+    _size: usize,
+    data: *mut c_void,
+) -> libc::c_int {
+    let info = unsafe { &*info };
+    if info.dlpi_name.is_null() || info.dlpi_phdr.is_null() {
+        return 0;
+    }
+    let name = unsafe { CStr::from_ptr(info.dlpi_name) }.to_bytes();
+    if !name.ends_with(b"/libfuse_jni.so") && name != b"libfuse_jni.so" {
+        return 0;
+    }
+    let phdrs = unsafe { std::slice::from_raw_parts(info.dlpi_phdr, info.dlpi_phnum as usize) };
+    let Some(header) = phdrs.iter().find(|phdr| {
+        phdr.p_type == PT_LOAD && phdr.p_offset == 0 && phdr.p_filesz >= size_of::<Elf64Ehdr>() as u64
+    }) else {
+        return 0;
+    };
+    let load_bias = info.dlpi_addr as usize;
+    let Some(header_address) = load_bias.checked_add(header.p_vaddr as usize) else {
+        return 0;
+    };
+    let mut segments = Vec::new();
+    for phdr in phdrs.iter().filter(|phdr| phdr.p_type == PT_LOAD) {
+        let Some(start) = load_bias.checked_add(phdr.p_vaddr as usize) else {
+            return 0;
+        };
+        let Some(end) = start.checked_add(phdr.p_memsz as usize) else {
+            return 0;
+        };
+        segments.push(LoadedSegment {
+            range: start..end,
+            is_executable: phdr.p_flags & PF_X != 0,
+        });
+    }
+    let module = unsafe { &mut *(data as *mut Option<LoadedModule>) };
+    *module = Some(LoadedModule {
+        load_bias,
+        header_address,
+        segments,
+    });
+    1
+}
+
+fn read_loaded_module_image(mapping: &Mapping, header_address: usize) -> Option<Vec<u8>> {
+    if mapping.path.ends_with("/libfuse_jni.so") {
+        return std::fs::read(&mapping.path).ok();
+    }
+    if !mapping.path.ends_with(".apk") {
+        return None;
+    }
+    // APK 的普通文件映射和 linker 映射可能并存，按已加载 ELF 头的地址选择条目。
+    let entry_offset = mapping.offset.checked_add(header_address - mapping.start)?;
+    let (entry_name, entry_size, entry_offset) = read_zip_entry_at(&mapping.path, entry_offset)?;
+    if !entry_name.ends_with("/libfuse_jni.so") {
+        return None;
+    }
+    let mut file = File::open(&mapping.path).ok()?;
+    file.seek(SeekFrom::Start(entry_offset as u64)).ok()?;
+    let mut image = vec![0u8; entry_size];
+    file.read_exact(&mut image).ok()?;
+    Some(image)
 }
 
 fn read_mappings() -> Option<Vec<Mapping>> {
@@ -253,53 +337,16 @@ fn read_mappings() -> Option<Vec<Mapping>> {
         };
         let dash = range.find('-')?;
         let start = usize::from_str_radix(&range[..dash], 16).ok()?;
-        let _end = usize::from_str_radix(&range[dash + 1..], 16).ok()?;
+        let end = usize::from_str_radix(&range[dash + 1..], 16).ok()?;
         let offset = usize::from_str_radix(offset_str, 16).ok()?;
         out.push(Mapping {
             start,
+            end,
             offset,
             path: path.to_string(),
         });
     }
     Some(out)
-}
-
-fn compute_bias_from_file(path: &str, mappings: &[Mapping]) -> Option<usize> {
-    let first = mappings.iter().find(|m| m.path == path)?;
-    first.start.checked_sub(first.offset)
-}
-
-fn try_load_apk_entry(mapping: &Mapping, mappings: &[Mapping]) -> Option<FuseJniImage> {
-    let (entry_name, entry_size, entry_offset) = read_zip_entry_at(&mapping.path, mapping.offset)?;
-    if !entry_name.ends_with("/libfuse_jni.so") {
-        return None;
-    }
-    let mut file = File::open(&mapping.path).ok()?;
-    file.seek(SeekFrom::Start(entry_offset as u64)).ok()?;
-    let mut image = vec![0u8; entry_size];
-    file.read_exact(&mut image).ok()?;
-    if !image.starts_with(&ELF_MAGIC) {
-        return None;
-    }
-    let ehdr = parse_ehdr(&image)?;
-    let first_load = first_pt_load(&image, &ehdr)?;
-    let bias = mappings
-        .iter()
-        .find(|m| {
-            m.path == mapping.path
-                && m.offset >= entry_offset
-                && m.offset < entry_offset + entry_size
-        })
-        .and_then(|m| {
-            let in_entry = m.offset.checked_sub(entry_offset)?;
-            let bias = m.start.checked_sub(in_entry)?;
-            bias.checked_sub(first_load.p_vaddr as usize)
-        })?;
-    Some(FuseJniImage {
-        load_bias: bias,
-        image,
-        debug_image: OnceLock::new(),
-    })
 }
 
 fn read_zip_entry_at(path: &str, map_offset: usize) -> Option<(String, usize, usize)> {
@@ -325,15 +372,10 @@ fn read_zip_entry_at(path: &str, map_offset: usize) -> Option<(String, usize, us
         }
         let mut name = vec![0u8; name_len];
         file.read_exact(&mut name).ok()?;
-        let entry_size = if method == 0 {
-            uncompressed
-        } else {
-            compressed
-        };
-        if entry_size == 0 {
+        if method != 0 || compressed != uncompressed || uncompressed == 0 {
             return None;
         }
-        return Some((String::from_utf8(name).ok()?, entry_size, data_offset));
+        return Some((String::from_utf8(name).ok()?, uncompressed, data_offset));
     }
     None
 }
@@ -366,7 +408,7 @@ fn lookup_in_image(
                 continue;
             };
             if sym_name == name {
-                return Some(load_bias + sym.st_value as usize);
+                return load_bias.checked_add(sym.st_value as usize);
             }
         }
     }
@@ -379,20 +421,6 @@ fn parse_ehdr(image: &[u8]) -> Option<Elf64Ehdr> {
         return None;
     }
     Some(ehdr)
-}
-
-fn first_pt_load(image: &[u8], ehdr: &Elf64Ehdr) -> Option<Elf64Phdr> {
-    if ehdr.e_phentsize as usize != size_of::<Elf64Phdr>() {
-        return None;
-    }
-    for i in 0..ehdr.e_phnum as usize {
-        let off = ehdr.e_phoff as usize + i * size_of::<Elf64Phdr>();
-        let phdr = read_struct::<Elf64Phdr>(image, off)?;
-        if phdr.p_type == PT_LOAD {
-            return Some(phdr);
-        }
-    }
-    None
 }
 
 fn section_header(image: &[u8], ehdr: &Elf64Ehdr, idx: usize) -> Option<Elf64Shdr> {

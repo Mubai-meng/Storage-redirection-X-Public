@@ -26,7 +26,7 @@ class PathBrowserRepository {
 
         // -A 列出点前缀目录；仅列目录并保留一层名称，避免文件与额外元信息干扰
         val command = "ls -1 -A -p ${quotePath(currentDir)} 2>/dev/null"
-        val result = RootService.runCommand(command)
+        val result = RootService.runCommand(command, timeoutMillis = 30_000, isCancellable = true)
         if (!result.isSuccess) {
             return null
         }
@@ -66,7 +66,9 @@ class PathBrowserRepository {
             append(quotePath(viewDir))
             append("; else exit $PRIVATE_DIR_NOT_CREATED_EXIT; fi")
         }
-        val result = RootService.runCommand(command, setOf(PRIVATE_DIR_NOT_CREATED_EXIT))
+        val result = RootService.runCommand(
+            command, setOf(PRIVATE_DIR_NOT_CREATED_EXIT), timeoutMillis = 30_000, isCancellable = true,
+        )
         if (result.exitCode == PRIVATE_DIR_NOT_CREATED_EXIT) return AppPrivateListing.NotCreated
         if (!result.isSuccess) return AppPrivateListing.Failed
 

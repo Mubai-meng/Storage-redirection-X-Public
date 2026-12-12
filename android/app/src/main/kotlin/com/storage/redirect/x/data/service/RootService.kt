@@ -3,8 +3,18 @@ package com.storage.redirect.x.data.service
 import android.util.Base64
 import com.storage.redirect.x.BuildConfig
 import com.storage.redirect.x.util.Logger
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.TimeoutCancellationException
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.runInterruptible
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeout
+import kotlin.coroutines.EmptyCoroutineContext
 
 // Root 命令执行结果
 data class CommandResult(
@@ -25,17 +35,10 @@ data class SystemUser(
 // 无状态单例，避免各页面重复创建实例
 object RootService {
 
-    suspend fun isRootAvailable(): Boolean = withContext(Dispatchers.IO) {
-        try {
-            val process = Runtime.getRuntime().exec(arrayOf("su", "-c", "id"))
-            val exitCode = process.waitFor()
-            val available = exitCode == 0
-            Logger.debug("Root check: available=$available")
-            available
-        } catch (e: Exception) {
-            Logger.error("Root check error: ${e.message}")
-            false
-        }
+    suspend fun isRootAvailable(): Boolean {
+        val available = runCommand("id", timeoutMillis = 30_000, isCancellable = true).isSuccess
+        Logger.debug("Root check: available=$available")
+        return available
     }
 
     // MediaProvider 一重启，正在运行的重定向 app 里的 FUSE 就失效了，得让它们冷启动重建挂载
@@ -104,28 +107,57 @@ object RootService {
     suspend fun runCommand(
         command: String,
         expectedFailureCodes: Set<Int> = emptySet(),
-    ): CommandResult = withContext(Dispatchers.IO) {
-        try {
-            val process = Runtime.getRuntime().exec(arrayOf("su", "-c", command))
-            // stderr 与 stdout 并行读取，单侧写满管道时两边不会互相等待
-            val stderr = StringBuilder()
-            val stderrReader = Thread { stderr.append(process.errorStream.bufferedReader().readText()) }
-            stderrReader.start()
-            val stdout = process.inputStream.bufferedReader().readText()
-            stderrReader.join()
-            val exitCode = process.waitFor()
-            if (exitCode != 0 && exitCode !in expectedFailureCodes) {
-                Logger.warn("Command failed [$exitCode]: $command | stderr=$stderr")
+        timeoutMillis: Long = 120_000,
+        isCancellable: Boolean = false,
+    ): CommandResult {
+        val callerContext = currentCoroutineContext()
+        callerContext.ensureActive()
+        return withContext(Dispatchers.IO + if (isCancellable) EmptyCoroutineContext else NonCancellable) {
+            try {
+                val result = withTimeout(timeoutMillis) {
+                    val process = Runtime.getRuntime().exec(arrayOf("su", "-c", command))
+                    try {
+                        process.outputStream.close()
+                        coroutineScope {
+                            val stdout = async(Dispatchers.IO) {
+                                runInterruptible { process.inputStream.bufferedReader().use { it.readText() } }
+                            }
+                            val stderr = async(Dispatchers.IO) {
+                                runInterruptible { process.errorStream.bufferedReader().use { it.readText() } }
+                            }
+                            try {
+                                val exitCode = runInterruptible { process.waitFor() }
+                                CommandResult(exitCode, stdout.await(), stderr.await())
+                            } finally {
+                                if (process.isAlive) process.destroyForcibly()
+                                runCatching { process.inputStream.close() }
+                                runCatching { process.errorStream.close() }
+                            }
+                        }
+                    } finally {
+                        if (process.isAlive) process.destroyForcibly()
+                        runCatching { process.outputStream.close() }
+                    }
+                }
+                if (result.exitCode != 0 && result.exitCode !in expectedFailureCodes) {
+                    Logger.warn("Command failed [${result.exitCode}]: $command | stderr=${result.stderr}")
+                }
+                result
+            } catch (_: TimeoutCancellationException) {
+                callerContext.ensureActive()
+                Logger.error("Command timed out after ${timeoutMillis}ms: $command")
+                CommandResult(-1, "", "Command timed out after ${timeoutMillis}ms")
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Logger.error("Command error: $command | ${e.message}")
+                CommandResult(-1, "", e.message ?: "")
             }
-            CommandResult(exitCode, stdout, stderr.toString())
-        } catch (e: Exception) {
-            Logger.error("Command error: $command | ${e.message}")
-            CommandResult(-1, "", e.message ?: "")
         }
     }
 
     suspend fun readFile(path: String): String? {
-        val result = runCommand("cat '$path' 2>/dev/null")
+        val result = runCommand("cat '$path' 2>/dev/null", timeoutMillis = 30_000, isCancellable = true)
         if (!result.isSuccess) Logger.warn("Read file failed: $path")
         return if (result.isSuccess) result.stdout else null
     }
@@ -142,7 +174,7 @@ object RootService {
     }
 
     suspend fun getSystemUsers(): List<SystemUser> {
-        val result = runCommand("ls -1 /data/system/users/ 2>/dev/null")
+        val result = runCommand("ls -1 /data/system/users/ 2>/dev/null", timeoutMillis = 30_000, isCancellable = true)
         if (!result.isSuccess || result.stdout.isBlank()) {
             Logger.warn("Get user list failed, fallback to Owner")
             return listOf(SystemUser(0, DEFAULT_USER_NAMES[0] ?: "Owner"))
@@ -152,7 +184,7 @@ object RootService {
             val userId = line.trim().toIntOrNull() ?: return@mapNotNull null
             if (userId < 0) return@mapNotNull null
 
-            val nameResult = runCommand("getprop 'persist.sys.user.$userId.name'")
+            val nameResult = runCommand("getprop 'persist.sys.user.$userId.name'", timeoutMillis = 30_000, isCancellable = true)
             val name = if (nameResult.isSuccess && nameResult.stdout.trim().isNotEmpty()) {
                 nameResult.stdout.trim()
             } else {

@@ -16,7 +16,9 @@ class SharedUidRepository {
     suspend fun load(): Boolean {
         if (!RootService.isRootAvailable()) return false
 
-        val result = RootService.runCommand("cat ${Paths.SYSTEM_WRITER_UIDS_FILE} 2>/dev/null")
+        val result = RootService.runCommand(
+            "cat ${Paths.SYSTEM_WRITER_UIDS_FILE} 2>/dev/null", timeoutMillis = 30_000, isCancellable = true,
+        )
         if (!result.isSuccess) return false
 
         val uidMap = mutableMapOf<Int, MutableList<String>>()

@@ -43,9 +43,10 @@ class ModuleRepository {
     }
 
     suspend fun loadRedirectCount(): Int {
-        if (!RootService.isRootAvailable()) return 0
         val result = RootService.runCommand(
-            "cat ${Paths.MODULE_DIR}/stats 2>/dev/null || cat /data/adb/storage-redirect-x/stats 2>/dev/null || echo 0"
+            "cat ${Paths.MODULE_DIR}/stats 2>/dev/null || cat /data/adb/storage-redirect-x/stats 2>/dev/null || echo 0",
+            timeoutMillis = 30_000,
+            isCancellable = true,
         )
         return if (result.isSuccess) result.stdout.trim().toIntOrNull() ?: 0 else 0
     }

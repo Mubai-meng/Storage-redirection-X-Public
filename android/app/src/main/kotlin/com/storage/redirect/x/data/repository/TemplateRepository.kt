@@ -7,6 +7,11 @@ import com.storage.redirect.x.data.cache.AppPreferences
 import com.storage.redirect.x.data.model.AppRedirectConfig
 import com.storage.redirect.x.data.model.RedirectConfig
 import com.storage.redirect.x.data.model.RedirectTemplate
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
 
 private const val KEY_REDIRECT_TEMPLATES = "redirect_templates"
 
@@ -23,24 +28,28 @@ enum class TemplateApplyMode {
 class TemplateRepository {
     private val gson = GsonBuilder().setPrettyPrinting().create()
 
-    fun loadTemplates(): List<RedirectTemplate> {
-        return RedirectTemplate.listFromJson(AppPreferences.getString(KEY_REDIRECT_TEMPLATES))
+    suspend fun loadTemplates(): List<RedirectTemplate> = withContext(Dispatchers.IO) {
+        templatesMutex.withLock { readTemplates() }
     }
 
-    fun saveTemplate(template: RedirectTemplate): List<RedirectTemplate> {
-        val normalized = template.normalized().copy(updatedAt = System.currentTimeMillis())
-        val templates = loadTemplates()
-            .filter { it.id != normalized.id }
-            .plus(normalized)
-            .sortedBy { it.name.lowercase() }
-        saveTemplates(templates)
-        return templates
+    suspend fun saveTemplate(template: RedirectTemplate): List<RedirectTemplate> = withContext(Dispatchers.IO) {
+        templatesMutex.withLock {
+            val normalized = template.normalized().copy(updatedAt = System.currentTimeMillis())
+            val templates = readTemplates()
+                .filter { it.id != normalized.id }
+                .plus(normalized)
+                .sortedBy { it.name.lowercase() }
+            saveTemplates(templates)
+            templates
+        }
     }
 
-    fun deleteTemplate(templateId: String): List<RedirectTemplate> {
-        val templates = loadTemplates().filter { it.id != templateId }
-        saveTemplates(templates)
-        return templates
+    suspend fun deleteTemplate(templateId: String): List<RedirectTemplate> = withContext(Dispatchers.IO) {
+        templatesMutex.withLock {
+            val templates = readTemplates().filter { it.id != templateId }
+            saveTemplates(templates)
+            templates
+        }
     }
 
     fun createTemplateFromApp(name: String, appConfig: AppRedirectConfig): RedirectTemplate {
@@ -48,7 +57,7 @@ class TemplateRepository {
             name = name,
             allowedRealPaths = appConfig.allowedRealPaths,
             pathMappings = appConfig.pathMappings,
-        ).normalized()
+        )
     }
 
     fun applyTemplate(
@@ -83,31 +92,51 @@ class TemplateRepository {
         return TemplateApplyResult(result, affectedPackages)
     }
 
-    fun templatesToBackupJson(): JsonArray {
+    suspend fun templatesToBackupJson(): JsonArray = withContext(Dispatchers.IO) {
         val array = JsonArray()
         loadTemplates().forEach { array.add(it.toJson()) }
-        return array
+        array
     }
 
-    fun restoreTemplatesFromBackup(backupJson: JsonObject) {
-        val templatesElement = backupJson.get("templates") ?: return
-        if (!templatesElement.isJsonArray) return
+    suspend fun restoreTemplatesFromBackup(backupJson: JsonObject) = withContext(Dispatchers.IO) {
+        val templatesElement = backupJson.get("templates") ?: return@withContext
+        if (!templatesElement.isJsonArray) return@withContext
         val templates = templatesElement.asJsonArray.mapNotNull { element ->
             try {
                 if (element.isJsonObject) RedirectTemplate.fromJson(element.asJsonObject) else null
-            } catch (_: Exception) {
+            } catch (error: CancellationException) {
+                throw error
+            } catch (_: RuntimeException) {
                 null
             }
-        }
-        saveTemplates(templates)
+        }.sortedBy { it.name.lowercase() }
+        templatesMutex.withLock { saveTemplates(templates) }
+    }
+
+    private fun readTemplates(): List<RedirectTemplate> {
+        val content = AppPreferences.getString(KEY_REDIRECT_TEMPLATES)
+        if (content == cachedContent) return cachedTemplates
+        val templates = RedirectTemplate.listFromJson(content)
+        cachedContent = content
+        cachedTemplates = templates
+        return templates
     }
 
     private fun saveTemplates(templates: List<RedirectTemplate>) {
         val root = JsonObject()
         val array = JsonArray()
-        templates.map { it.normalized() }.sortedBy { it.name.lowercase() }.forEach { array.add(it.toJson()) }
+        templates.forEach { array.add(it.toJson()) }
         root.addProperty("version", 1)
         root.add("templates", array)
-        AppPreferences.put(KEY_REDIRECT_TEMPLATES, gson.toJson(root))
+        val content = gson.toJson(root)
+        AppPreferences.put(KEY_REDIRECT_TEMPLATES, content)
+        cachedContent = content
+        cachedTemplates = templates
+    }
+
+    companion object {
+        private val templatesMutex = Mutex()
+        private var cachedContent: String? = null
+        private var cachedTemplates: List<RedirectTemplate> = emptyList()
     }
 }

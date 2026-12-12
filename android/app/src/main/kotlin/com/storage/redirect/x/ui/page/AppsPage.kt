@@ -1,8 +1,8 @@
 package com.storage.redirect.x.ui.page
 
-import android.content.pm.ApplicationInfo
 import android.content.pm.PackageManager
 import android.graphics.drawable.Drawable
+import android.util.LruCache
 import android.widget.Toast
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.Image
@@ -17,11 +17,11 @@ import androidx.compose.runtime.MutableState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateListOf
-import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
@@ -31,8 +31,12 @@ import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.core.graphics.drawable.toBitmap
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.repeatOnLifecycle
 import com.storage.redirect.x.R
 import com.storage.redirect.x.data.cache.AppPreferences
+import com.storage.redirect.x.data.cache.InstalledAppsCache
 import com.storage.redirect.x.data.model.AppInfo
 import com.storage.redirect.x.data.model.RedirectConfig
 import com.storage.redirect.x.data.model.RedirectTemplate
@@ -42,11 +46,18 @@ import com.storage.redirect.x.data.repository.TemplateApplyMode
 import com.storage.redirect.x.data.repository.TemplateRepository
 import com.storage.redirect.x.data.service.RootService
 import com.storage.redirect.x.data.service.SystemUser
+import com.storage.redirect.x.ui.navigation.LocalPageActive
 import com.storage.redirect.x.util.Logger
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
@@ -55,6 +66,7 @@ private enum class SortMode { NAME, INSTALL_TIME }
 private const val PREF_SHOW_SYSTEM_APPS = "apps_show_system"
 private const val PREF_REDIRECTED_FIRST = "apps_redirected_first"
 private const val PREF_SORT_MODE = "apps_sort_mode"
+private const val ICON_CACHE_SIZE = 96
 
 internal data class AppsPageData(
     val isLoading: Boolean,
@@ -145,6 +157,7 @@ fun AppsPage(
     onMenuStateChange: (Boolean) -> Unit = {},
     onBatchModeChange: (Boolean) -> Unit = {},
     onTemplatesClick: () -> Unit = {},
+    isActive: Boolean = true,
 ) {
     val context = LocalContext.current
     val focusManager = LocalFocusManager.current
@@ -152,13 +165,22 @@ fun AppsPage(
     val sharedUidRepo = remember { SharedUidRepository() }
     val templateRepo = remember { TemplateRepository() }
     val scope = rememberCoroutineScope()
+    val lifecycleOwner = LocalLifecycleOwner.current
+    val isPageActive = isActive && LocalPageActive.current
+    val currentAndroidUserId = android.os.Process.myUid() / 100000
 
-    var isLoading by remember { mutableStateOf(true) }
+    var isLoading by remember { mutableStateOf(isPageActive) }
     var isRefreshing by remember { mutableStateOf(false) }
-    val apps = remember { mutableStateListOf<AppInfo>() }
-    val icons = remember { mutableStateMapOf<String, Drawable>() }
+    var apps by remember { mutableStateOf<List<AppInfo>>(emptyList()) }
+    var icons by remember { mutableStateOf<Map<String, Drawable>>(emptyMap()) }
+    val iconCache = remember { LruCache<String, Drawable>(ICON_CACHE_SIZE) }
+    var iconGeneration by remember { mutableIntStateOf(0) }
+    val appsByUser = remember { mutableMapOf<Int, List<AppInfo>>() }
+    val scanMutex = remember { Mutex() }
+    var scanJob by remember { mutableStateOf<Job?>(null) }
+    var scanGeneration by remember { mutableIntStateOf(0) }
     var config by remember { mutableStateOf(RedirectConfig()) }
-    var templates by remember { mutableStateOf(templateRepo.loadTemplates()) }
+    var templates by remember { mutableStateOf<List<RedirectTemplate>>(emptyList()) }
     val selectedAppsForBatch = remember { mutableStateListOf<AppInfo>() }
     var selectedTemplateForApply by remember { mutableStateOf<RedirectTemplate?>(null) }
     var pendingApplyMode by remember { mutableStateOf<TemplateApplyMode?>(null) }
@@ -183,7 +205,7 @@ fun AppsPage(
         mutableStateOf(runCatching { SortMode.valueOf(saved) }.getOrDefault(SortMode.NAME))
     }
 
-    var systemUsers by remember { mutableStateOf(listOf(SystemUser(0, "Owner"))) }
+    var systemUsers by remember { mutableStateOf(listOf(SystemUser(currentAndroidUserId, "Owner"))) }
     var currentUserIndex by remember { mutableIntStateOf(0) }
     val showUserMenu = remember { mutableStateOf(false) }
     val showFilterMenu = remember { mutableStateOf(false) }
@@ -215,107 +237,129 @@ fun AppsPage(
         )
     }
 
-    // 下拉与按钮刷新保留现有列表，只有首次和切换条件时显示骨架
-    suspend fun loadApps(isSkeletonVisible: Boolean = true) {
+    suspend fun loadApps(generation: Int, forceReload: Boolean) = scanMutex.withLock {
         val startedAt = android.os.SystemClock.elapsedRealtime()
-        if (isSkeletonVisible) isLoading = true
-        val targetUserIndex = currentUserIndex
-        // 用户和共享 UID 的 Root 查询互不依赖
+        val requestedUserId = systemUsers[currentUserIndex].id
         coroutineScope {
-            val usersDeferred = async { RootService.getSystemUsers() }
-            val sharedUidDeferred = async { sharedUidRepo.load() }
-            systemUsers = usersDeferred.await()
-            config = configRepo.load(systemUsers[targetUserIndex].id)
+            val usersDeferred = async(Dispatchers.IO) { RootService.getSystemUsers() }
+            val sharedUidDeferred = async(Dispatchers.IO) { sharedUidRepo.load() }
+            val loadedUsers = usersDeferred.await()
+            val userIndex = loadedUsers.indexOfFirst { it.id == requestedUserId }.takeIf { it >= 0 } ?: 0
+            val targetUserId = loadedUsers[userIndex].id
+            val configDeferred = async { configRepo.load(targetUserId) }
+            val templatesDeferred = async { templateRepo.loadTemplates() }
+            val appsDeferred = async(Dispatchers.IO) {
+                if (targetUserId == currentAndroidUserId) {
+                    InstalledAppsCache.getSnapshot(context.packageManager, forceReload)
+                        .apps(context.packageManager)
+                        .filterNot { it.packageName == context.packageName }
+                } else {
+                    val cached = appsByUser[targetUserId]
+                    if (!forceReload && cached != null) cached
+                    else listAppsForUser(targetUserId, context.packageName)
+                }
+            }
+            val loadedApps = appsDeferred.await()
+            val loadedConfig = configDeferred.await()
+            val loadedTemplates = templatesDeferred.await()
             sharedUidDeferred.await()
+            currentCoroutineContext().ensureActive()
+            if (generation != scanGeneration) return@coroutineScope
+            appsByUser[targetUserId] = loadedApps
+            systemUsers = loadedUsers
+            currentUserIndex = userIndex
+            config = loadedConfig
+            templates = loadedTemplates
             sharedUidPackageSet = sharedUidRepo.allSharedUidPackages()
+            apps = loadedApps
+            if (forceReload) {
+                iconCache.evictAll()
+                icons = emptyMap()
+                iconGeneration++
+            }
+            Logger.debug(
+                "Apps loaded: count=${loadedApps.size} user=$targetUserId " +
+                    "elapsed_ms=${android.os.SystemClock.elapsedRealtime() - startedAt}",
+            )
         }
-        templates = templateRepo.loadTemplates()
+    }
 
-        val pm = context.packageManager
-        val selfPackage = context.packageName
-        val targetUserId = systemUsers[targetUserIndex].id
-        val sortByInstallTime = sortMode == SortMode.INSTALL_TIME
-        val (appList, installedInfos) = withContext(Dispatchers.IO) {
-            // PackageManager 仅枚举调用方用户，其他用户通过 Root 查询
-            if (targetUserId != 0) {
-                listAppsForUser(targetUserId, selfPackage) to emptyList()
-            } else {
-                val rawList = pm.getInstalledApplications(PackageManager.GET_META_DATA)
-                    .filter { it.packageName != selfPackage }
-                val mapped = rawList.map { info ->
-                    // firstInstallTime 仅按安装时间排序时需要，避免逐包 binder 调用
-                    val installTime = if (sortByInstallTime) {
-                        try {
-                            pm.getPackageInfo(info.packageName, 0).firstInstallTime
-                        } catch (_: Exception) {
-                            0L
+    fun startScan(
+        forceReload: Boolean = false,
+        isSkeletonVisible: Boolean = apps.isEmpty(),
+        resetScroll: Boolean = false,
+    ) {
+        val generation = ++scanGeneration
+        scanJob?.cancel()
+        isLoading = isSkeletonVisible
+        isRefreshing = forceReload
+        scanJob = scope.launch {
+            try {
+                loadApps(generation, forceReload)
+                if (generation == scanGeneration && resetScroll) appListState.scrollToItem(0)
+            } finally {
+                if (generation == scanGeneration) {
+                    isLoading = false
+                    isRefreshing = false
+                }
+            }
+        }
+    }
+
+    LaunchedEffect(isPageActive, lifecycleOwner, configVersion) {
+        if (!isPageActive) return@LaunchedEffect
+        lifecycleOwner.lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
+            try {
+                startScan()
+                awaitCancellation()
+            } finally {
+                scanGeneration++
+                scanJob?.cancel()
+                isLoading = false
+                isRefreshing = false
+            }
+        }
+    }
+
+    val appsByPackage = remember(apps) { apps.associateBy { it.packageName } }
+    LaunchedEffect(isPageActive, lifecycleOwner, appsByPackage, iconGeneration) {
+        if (!isPageActive) return@LaunchedEffect
+        lifecycleOwner.lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
+            snapshotFlow {
+                appListState.layoutInfo.visibleItemsInfo.mapNotNull { item ->
+                    (item.key as? String)?.takeIf { appsByPackage[it]?.userId == currentAndroidUserId }
+                }.take(ICON_CACHE_SIZE)
+            }.collectLatest { packages ->
+                icons = withContext(Dispatchers.IO) {
+                    packages.mapNotNull { packageName ->
+                        currentCoroutineContext().ensureActive()
+                        val drawable = iconCache.get(packageName) ?: try {
+                            context.packageManager.getApplicationIcon(packageName).also {
+                                currentCoroutineContext().ensureActive()
+                                iconCache.put(packageName, it)
+                            }
+                        } catch (_: PackageManager.NameNotFoundException) {
+                            null
                         }
-                    } else {
-                        0L
-                    }
-                    AppInfo(
-                        packageName = info.packageName,
-                        appName = info.loadLabel(pm).toString(),
-                        isSystemApp = (info.flags and ApplicationInfo.FLAG_SYSTEM) != 0,
-                        firstInstallTime = installTime,
-                        userId = targetUserId,
-                    )
-                }.sortedBy { it.appName.lowercase() }
-                mapped to rawList
+                        drawable?.let { packageName to it }
+                    }.toMap()
+                }
             }
-        }
-
-        apps.clear()
-        apps.addAll(appList)
-        isLoading = false
-        Logger.debug(
-            "Apps loaded: count=${appList.size} user=$targetUserId " +
-                "sort=$sortMode elapsed_ms=${android.os.SystemClock.elapsedRealtime() - startedAt}",
-        )
-
-        for (batch in installedInfos.chunked(20)) {
-            val batchIcons = withContext(Dispatchers.IO) {
-                batch.associate { it.packageName to it.loadIcon(pm) }
-            }
-            icons.putAll(batchIcons)
-        }
-    }
-
-    suspend fun reloadAppsAndBackToFirstRow() {
-        loadApps()
-        appListState.scrollToItem(0)
-    }
-
-    LaunchedEffect(Unit) {
-        loadApps()
-    }
-
-    LaunchedEffect(configVersion) {
-        if (configVersion > 0) {
-            config = configRepo.load(systemUsers[currentUserIndex].id)
-            templates = templateRepo.loadTemplates()
         }
     }
 
     fun reloadConfig(userIndex: Int) {
-        scope.launch {
-            currentUserIndex = userIndex
-            selectedAppsForBatch.clear()
-            icons.clear()
-            loadApps()
-            appListState.scrollToItem(0)
-        }
+        currentUserIndex = userIndex
+        selectedAppsForBatch.clear()
+        apps = emptyList()
+        icons = emptyMap()
+        startScan(isSkeletonVisible = true, resetScroll = true)
     }
 
     fun refreshApps() {
         if (isRefreshing) return
         searchQuery = ""
-        isRefreshing = true
-        scope.launch {
-            loadApps(isSkeletonVisible = false)
-            appListState.scrollToItem(0)
-            isRefreshing = false
-        }
+        startScan(forceReload = true, isSkeletonVisible = false, resetScroll = true)
     }
 
     fun saveConfigForTemplate(newConfig: RedirectConfig, affectedPackages: Set<String>, onSaved: (Boolean) -> Unit) {
@@ -422,18 +466,25 @@ fun AppsPage(
         }
     }
 
+    val sortedApps = remember(apps, sortMode) {
+        when (sortMode) {
+            SortMode.NAME -> apps.sortedWith(compareBy(String.CASE_INSENSITIVE_ORDER) { it.appName })
+            SortMode.INSTALL_TIME -> apps.sortedByDescending { it.firstInstallTime }
+        }
+    }
+    val redirectedPackages = remember(config.redirectApps) { config.redirectApps.toHashSet() }
     val filteredApps = remember(
-        apps.toList(),
+        sortedApps,
         searchQuery,
         showSystemApps,
         redirectedFirst,
         sortMode,
         config.redirectApps,
     ) {
-        var list = apps.toList()
+        var list = sortedApps
         if (!showSystemApps) {
             // 已启用重定向的系统应用始终显示，避免隐藏后无法查看或关闭其配置
-            list = list.filterNot { it.isSystemApp && it.packageName !in config.redirectApps }
+            list = list.filterNot { it.isSystemApp && it.packageName !in redirectedPackages }
         }
         if (searchQuery.isNotBlank()) {
             list = list.filter {
@@ -441,12 +492,8 @@ fun AppsPage(
                     it.packageName.contains(searchQuery, ignoreCase = true)
             }
         }
-        list = when (sortMode) {
-            SortMode.NAME -> list.sortedBy { it.appName.lowercase() }
-            SortMode.INSTALL_TIME -> list.sortedByDescending { it.firstInstallTime }
-        }
         if (redirectedFirst) {
-            val (redirected, others) = list.partition { config.redirectApps.contains(it.packageName) }
+            val (redirected, others) = list.partition { it.packageName in redirectedPackages }
             redirected + others
         } else {
             list
@@ -495,7 +542,7 @@ fun AppsPage(
             if (sortMode != SortMode.NAME) {
                 sortMode = SortMode.NAME
                 AppPreferences.put(PREF_SORT_MODE, SortMode.NAME.name)
-                scope.launch { reloadAppsAndBackToFirstRow() }
+                scope.launch { appListState.scrollToItem(0) }
             }
         },
         onSortByInstallTime = {
@@ -503,7 +550,7 @@ fun AppsPage(
             if (sortMode != SortMode.INSTALL_TIME) {
                 sortMode = SortMode.INSTALL_TIME
                 AppPreferences.put(PREF_SORT_MODE, SortMode.INSTALL_TIME.name)
-                scope.launch { reloadAppsAndBackToFirstRow() }
+                scope.launch { appListState.scrollToItem(0) }
             }
         },
         onToggleSystemApps = {
@@ -536,11 +583,8 @@ fun AppsPage(
         },
         onCancelBatch = { selectedAppsForBatch.clear() },
         onSelectAll = {
-            for (app in filteredApps) {
-                if (selectedAppsForBatch.none { it.packageName == app.packageName }) {
-                    selectedAppsForBatch.add(app)
-                }
-            }
+            val selectedPackages = selectedAppsForBatch.mapTo(hashSetOf()) { it.packageName }
+            selectedAppsForBatch.addAll(filteredApps.filterNot { it.packageName in selectedPackages })
         },
         onInvertSelection = {
             val selectedKeys = selectedAppsForBatch.map { it.packageName }.toHashSet()
@@ -550,8 +594,10 @@ fun AppsPage(
         },
         onOpenTemplates = onTemplatesClick,
         onShowTemplatePicker = {
-            templates = templateRepo.loadTemplates()
-            showTemplatePicker.value = true
+            scope.launch {
+                templates = templateRepo.loadTemplates()
+                showTemplatePicker.value = true
+            }
         },
         onShowRestoreRules = { showRestoreRulesDialog.value = true },
         onConfirmRestoreRules = { confirmRestoreRulesForBatch() },
@@ -588,6 +634,8 @@ private suspend fun listAppsForUser(userId: Int, selfPackage: String): List<AppI
     val marker = "@@SRX_SYSTEM@@"
     val result = RootService.runCommand(
         "pm list packages -f --user $userId; echo '$marker'; pm list packages -s --user $userId",
+        timeoutMillis = 30_000L,
+        isCancellable = true,
     )
     if (!result.isSuccess) return emptyList()
     val systemPackages = result.stdout.substringAfter(marker).lineSequence()

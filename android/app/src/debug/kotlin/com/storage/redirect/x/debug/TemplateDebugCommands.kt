@@ -23,7 +23,7 @@ private const val EXTRA_TEMPLATE_ID = "template_id"
 private const val EXTRA_MODE = "mode"
 private const val KEY_REDIRECT_TEMPLATES = "redirect_templates"
 
-internal fun Context.runTemplatesListCommand(extras: Bundle?): Bundle = runDebugCommand(METHOD_TEMPLATES_LIST, null) {
+internal suspend fun Context.runTemplatesListCommand(extras: Bundle?): Bundle = runDebugCommand(METHOD_TEMPLATES_LIST, null) {
     val templates = TemplateRepository().loadTemplates()
     val limit = extras.optionalInt(EXTRA_LIMIT, 0)
     require(limit >= 0) { "limit must be non-negative" }
@@ -36,7 +36,7 @@ internal fun Context.runTemplatesListCommand(extras: Bundle?): Bundle = runDebug
     )
 }
 
-internal fun Context.runTemplatesGetCommand(templateId: String?): Bundle = runDebugCommand(METHOD_TEMPLATES_GET, templateId) {
+internal suspend fun Context.runTemplatesGetCommand(templateId: String?): Bundle = runDebugCommand(METHOD_TEMPLATES_GET, templateId) {
     val template = findDebugTemplate(templateId)
     debugResult(
         isOk = true,
@@ -47,7 +47,7 @@ internal fun Context.runTemplatesGetCommand(templateId: String?): Bundle = runDe
     )
 }
 
-internal fun Context.runTemplatesSaveCommand(templateId: String?, extras: Bundle?): Bundle = runDebugCommand(METHOD_TEMPLATES_SAVE, templateId) {
+internal suspend fun Context.runTemplatesSaveCommand(templateId: String?, extras: Bundle?): Bundle = runDebugCommand(METHOD_TEMPLATES_SAVE, templateId) {
     val existing = templateId?.let { findDebugTemplate(it) }
     val name = extras.optionalString(EXTRA_NAME)?.trim() ?: existing?.name
     require(!name.isNullOrBlank()) { "Missing name for new template" }
@@ -71,7 +71,7 @@ internal fun Context.runTemplatesSaveCommand(templateId: String?, extras: Bundle
     saveDebugTemplate(METHOD_TEMPLATES_SAVE, template)
 }
 
-internal fun Context.runTemplatesDeleteCommand(templateId: String?): Bundle = runDebugCommand(METHOD_TEMPLATES_DELETE, templateId) {
+internal suspend fun Context.runTemplatesDeleteCommand(templateId: String?): Bundle = runDebugCommand(METHOD_TEMPLATES_DELETE, templateId) {
     val template = findDebugTemplate(templateId)
     val backupDir = backupDebugTemplates(METHOD_TEMPLATES_DELETE)
     val templates = TemplateRepository().deleteTemplate(template.id)
@@ -115,14 +115,14 @@ internal suspend fun Context.runTemplatesApplyCommand(packageName: String?, extr
     saveDebugAppConfigs(METHOD_TEMPLATES_APPLY, target, targets, result.config)
 }
 
-private fun findDebugTemplate(templateId: String?): RedirectTemplate {
+private suspend fun findDebugTemplate(templateId: String?): RedirectTemplate {
     require(!templateId.isNullOrBlank()) { "Missing template id" }
     return requireNotNull(TemplateRepository().loadTemplates().firstOrNull { it.id == templateId }) {
         "No template for $templateId"
     }
 }
 
-private fun Context.saveDebugTemplate(command: String, template: RedirectTemplate): Bundle {
+private suspend fun Context.saveDebugTemplate(command: String, template: RedirectTemplate): Bundle {
     val backupDir = backupDebugTemplates(command)
     val templates = TemplateRepository().saveTemplate(template)
     val saved = templates.first { it.id == template.id }

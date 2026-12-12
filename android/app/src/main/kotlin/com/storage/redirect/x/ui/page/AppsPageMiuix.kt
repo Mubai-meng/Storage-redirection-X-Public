@@ -196,6 +196,9 @@ private fun AppList(
     bottomPadding: Dp,
 ) {
     val redirectedSet = remember(data.redirectedPackages) { data.redirectedPackages.toHashSet() }
+    val selectedPackages = remember(data.selectedApps.toList()) {
+        data.selectedApps.mapTo(hashSetOf()) { it.packageName }
+    }
 
     PullToRefresh(
         isRefreshing = data.isRefreshing,
@@ -238,7 +241,7 @@ private fun AppList(
             item(key = "title") {
                 SmallTitle(text = stringResource(R.string.apps_list_count, data.filteredApps.size))
             }
-            items(data.filteredApps, key = { it.packageName }) { app ->
+            items(data.filteredApps, key = { it.packageName }, contentType = { "app" }) { app ->
                 AppListItem(
                     appName = app.appName,
                     packageName = app.packageName,
@@ -247,7 +250,7 @@ private fun AppList(
                     isSystemApp = app.isSystemApp,
                     isSharedUid = app.packageName in data.sharedUidPackages,
                     isBatchMode = data.isBatchMode,
-                    isSelected = data.selectedApps.any { it.packageName == app.packageName },
+                    isSelected = app.packageName in selectedPackages,
                     modifier = Modifier.testTag("app_item_${app.packageName}"),
                     onClick = { actions.onAppClick(app) },
                     onLongClick = { actions.onAppLongClick(app) },

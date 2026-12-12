@@ -2,8 +2,6 @@ package com.storage.redirect.x.data.cache
 
 import android.content.pm.PackageManager
 import androidx.compose.runtime.getValue
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.withContext
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
@@ -65,14 +63,8 @@ object HomeDataCache {
         }
 
         val config: RedirectConfig = configRepo.load(0)
-        val installedPackages = withContext(Dispatchers.IO) {
-            packageManager.getInstalledApplications(0)
-                .asSequence()
-                .map { it.packageName }
-                .filter { it != selfPackage }
-                .toHashSet()
-        }
-        redirectedAppsCount = config.redirectApps.count { it in installedPackages }.toString()
+        val installedPackages = InstalledAppsCache.getSnapshot(packageManager, forceReload).packageNames
+        redirectedAppsCount = config.redirectApps.count { it != selfPackage && it in installedPackages }.toString()
         redirectCount = moduleRepo.loadRedirectCount()
 
         // 持久化

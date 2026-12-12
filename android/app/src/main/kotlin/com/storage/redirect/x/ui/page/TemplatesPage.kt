@@ -14,10 +14,12 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.MutableState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -47,6 +49,9 @@ import com.storage.redirect.x.ui.component.SrxScaffold
 import com.storage.redirect.x.ui.component.SrxTopAppBar
 import com.storage.redirect.x.ui.navigation.PageStackHost
 import com.storage.redirect.x.ui.navigation.rememberPageStack
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import top.yukonga.miuix.kmp.basic.ButtonDefaults
 import top.yukonga.miuix.kmp.basic.Card
 import top.yukonga.miuix.kmp.basic.Icon
@@ -70,29 +75,40 @@ private val TEMPLATE_DIALOG_BUTTON_SPACING = 12.dp
 @Composable
 fun TemplatesPage(onBack: () -> Unit = {}) {
     val templateRepo = remember { TemplateRepository() }
-    var templates by remember { mutableStateOf(templateRepo.loadTemplates()) }
+    var templates by remember { mutableStateOf<List<RedirectTemplate>>(emptyList()) }
+    val scope = rememberCoroutineScope()
+    val saveMutex = remember { Mutex() }
     // 路由为模板 id
     val editorStack = rememberPageStack<String>()
     val showNameDialog = remember { mutableStateOf(false) }
     var nameDialogInput by remember { mutableStateOf("") }
     var nameDialogError by remember { mutableStateOf(false) }
 
-    fun refresh(newTemplates: List<RedirectTemplate> = templateRepo.loadTemplates()) {
-        templates = newTemplates
+    LaunchedEffect(templateRepo) {
+        templates = templateRepo.loadTemplates()
     }
 
     PageStackHost(
         stack = editorStack,
         page = { templateId, onEditorBack ->
             // 只取打开时的内容，编辑页自行维护后续修改；删除后的退出转场仍有内容可画
-            val template = remember(templateId) { templates.firstOrNull { it.id == templateId } }
+            var template by remember(templateId) { mutableStateOf<RedirectTemplate?>(null) }
+            LaunchedEffect(templateId, templates) {
+                if (template == null) template = templates.firstOrNull { it.id == templateId }
+            }
             template?.let {
                 TemplateEditorPage(
                     template = it,
-                    onTemplateChange = { updated -> refresh(templateRepo.saveTemplate(updated)) },
+                    onTemplateChange = { updated ->
+                        scope.launch {
+                            saveMutex.withLock { templates = templateRepo.saveTemplate(updated) }
+                        }
+                    },
                     onDelete = {
-                        refresh(templateRepo.deleteTemplate(templateId))
-                        onEditorBack()
+                        scope.launch {
+                            saveMutex.withLock { templates = templateRepo.deleteTemplate(templateId) }
+                            onEditorBack()
+                        }
                     },
                     onBack = onEditorBack,
                 )
@@ -146,10 +162,11 @@ fun TemplatesPage(onBack: () -> Unit = {}) {
                     nameDialogError = true
                     return@TemplateDialogButtonRow false
                 }
-                val template = RedirectTemplate(name = name).normalized()
-                val saved = templateRepo.saveTemplate(template)
-                refresh(saved)
-                editorStack.push(template.id)
+                val template = RedirectTemplate(name = name)
+                scope.launch {
+                    saveMutex.withLock { templates = templateRepo.saveTemplate(template) }
+                    editorStack.push(template.id)
+                }
                 true
             },
         )
@@ -230,7 +247,7 @@ private fun TemplateEditorPage(
     onDelete: () -> Unit,
     onBack: () -> Unit,
 ) {
-    var currentTemplate by remember(template.id) { mutableStateOf(template.normalized()) }
+    var currentTemplate by remember(template.id) { mutableStateOf(template) }
     val showRenameDialog = remember { mutableStateOf(false) }
     val showTemplateDeleteDialog = remember { mutableStateOf(false) }
     var renameInput by remember { mutableStateOf(currentTemplate.name) }
@@ -271,16 +288,22 @@ private fun TemplateEditorPage(
     }
 
     // 三类规则共用一个列表存储，界面按前缀分区展示；index 保持完整列表下标供删除使用
-    val allowPaths = currentTemplate.allowedRealPaths.withIndex().filter { (_, path) ->
-        when (RealPathRuleMode.of(path)) {
-            RealPathRuleMode.Allow, RealPathRuleMode.Exclude -> true
-            else -> false
+    val allowPaths = remember(currentTemplate.allowedRealPaths) {
+        currentTemplate.allowedRealPaths.withIndex().filter { (_, path) ->
+            when (RealPathRuleMode.of(path)) {
+                RealPathRuleMode.Allow, RealPathRuleMode.Exclude -> true
+                else -> false
+            }
         }
     }
-    val readonlyPaths = currentTemplate.allowedRealPaths.withIndex()
-        .filter { (_, path) -> RealPathRuleMode.of(path) == RealPathRuleMode.ReadOnly }
-    val deniedPaths = currentTemplate.allowedRealPaths.withIndex()
-        .filter { (_, path) -> RealPathRuleMode.of(path) == RealPathRuleMode.Denied }
+    val readonlyPaths = remember(currentTemplate.allowedRealPaths) {
+        currentTemplate.allowedRealPaths.withIndex()
+            .filter { (_, path) -> RealPathRuleMode.of(path) == RealPathRuleMode.ReadOnly }
+    }
+    val deniedPaths = remember(currentTemplate.allowedRealPaths) {
+        currentTemplate.allowedRealPaths.withIndex()
+            .filter { (_, path) -> RealPathRuleMode.of(path) == RealPathRuleMode.Denied }
+    }
 
     val scrollBehavior = MiuixScrollBehavior(rememberTopAppBarState())
 
@@ -403,54 +426,30 @@ private fun TemplateEditorPage(
                     },
                 )
 
-                item {
-                    RuleSectionTitle(
-                        title = stringResource(
-                            R.string.rule_config_section_count,
-                            stringResource(R.string.rule_config_path_mappings),
-                            currentTemplate.pathMappings.size,
-                        ),
-                    )
-                }
-                item {
-                    Card(modifier = Modifier.fillMaxWidth()) {
-                        if (currentTemplate.pathMappings.isEmpty()) {
-                            RuleEmptyRow(stringResource(R.string.rule_config_no_mappings))
-                        }
-                        currentTemplate.pathMappings.forEachIndexed { index, mapping ->
-                            PathMappingRow(
-                                requestPath = mapping.requestPath,
-                                finalPath = mapping.finalPath,
-                                onEdit = {
-                                    editingMappingIndex = index
-                                    dialogMappingRequestPathInput = mapping.requestPath
-                                    dialogMappingFinalPathInput = mapping.finalPath
-                                    mappingDialogErrorResId = null
-                                    showMappingDialog.value = true
-                                },
-                                onDelete = {
-                                    deleteTarget = TemplateDeleteTarget.Mapping(index)
-                                    showDeleteDialog.value = true
-                                },
-                                modifier = Modifier.testTag("template_mapping_item_$index"),
-                            )
-                        }
-                        CardActionRow {
-                            CardActionButton(
-                                icon = AppIcons.Add,
-                                text = stringResource(R.string.rule_config_add_mapping),
-                                onClick = {
-                                    editingMappingIndex = null
-                                    dialogMappingRequestPathInput = ""
-                                    dialogMappingFinalPathInput = ""
-                                    mappingDialogErrorResId = null
-                                    showMappingDialog.value = true
-                                },
-                                modifier = Modifier.testTag("template_add_mapping"),
-                            )
-                        }
-                    }
-                }
+                ruleMappingSection(
+                    mappings = currentTemplate.pathMappings,
+                    addTestTag = "template_add_mapping",
+                    itemTagPrefix = "template_mapping_item",
+                    onAdd = {
+                        editingMappingIndex = null
+                        dialogMappingRequestPathInput = ""
+                        dialogMappingFinalPathInput = ""
+                        mappingDialogErrorResId = null
+                        showMappingDialog.value = true
+                    },
+                    onEdit = { index ->
+                        val mapping = currentTemplate.pathMappings[index]
+                        editingMappingIndex = index
+                        dialogMappingRequestPathInput = mapping.requestPath
+                        dialogMappingFinalPathInput = mapping.finalPath
+                        mappingDialogErrorResId = null
+                        showMappingDialog.value = true
+                    },
+                    onDelete = { index ->
+                        deleteTarget = TemplateDeleteTarget.Mapping(index)
+                        showDeleteDialog.value = true
+                    },
+                )
 
                 item { Spacer(Modifier.height(PAGE_GROUP_GAP)) }
             }

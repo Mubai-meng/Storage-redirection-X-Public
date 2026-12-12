@@ -14,15 +14,17 @@ data class MonitorPage(
     val writeErrors: Long = 0,
     val daemonUpdatedMs: Long = 0,
     val isMonitoringEnabled: Boolean = true,
+    val sequence: Long = 0,
+    val generation: String = "",
 )
 
 class FileMonitorRepository {
     // 游标按原始记录递进，列表合并不改变数据库中的记录。
-    suspend fun loadPage(before: Long = 0, lineCount: Int = 500): MonitorPage? =
-        withContext(Dispatchers.IO) { readPage(before, lineCount.coerceIn(1, 500)) }
+    suspend fun loadPage(before: Long = 0, lineCount: Int = 500, after: Long = 0): MonitorPage? =
+        withContext(Dispatchers.IO) { readPage(before, lineCount.coerceIn(1, 500), after) }
 
-    private suspend fun readPage(before: Long, lineCount: Int): MonitorPage? {
-        val result = MonitorService.query(before.coerceAtLeast(0), lineCount)
+    private suspend fun readPage(before: Long, lineCount: Int, after: Long): MonitorPage? {
+        val result = MonitorService.query(before.coerceAtLeast(0), lineCount, after.coerceAtLeast(0))
         if (!result.isSuccess) return null
         return try {
             val lines = result.stdout.lineSequence().filter { it.isNotBlank() }.toList()
@@ -36,6 +38,8 @@ class FileMonitorRepository {
                 writeErrors = number("write_errors"),
                 daemonUpdatedMs = number("updated_ms"),
                 isMonitoringEnabled = header.get("enabled").asBoolean,
+                sequence = number("sequence"),
+                generation = header.get("generation").asString,
             )
         } catch (error: RuntimeException) {
             Logger.error("Parse monitor page failed", error)

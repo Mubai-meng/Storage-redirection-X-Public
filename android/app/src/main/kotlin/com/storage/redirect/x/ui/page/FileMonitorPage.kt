@@ -27,6 +27,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -174,12 +175,17 @@ fun FileMonitorPage(
         MonitorActionType.DELETE, MonitorActionType.RENAME)
     val filterLabels = listOf(stringResource(R.string.monitor_all)) + actionTypes.map { monitorActionLabel(it) }
 
-    // 搜索与操作类型同时生效，未命中时仍可继续加载历史记录。
-    val filteredEntries = remember(entries, searchQuery, uiState.opTypeIndex, appNames.toMap()) {
-        entries.filter { entry ->
-            (uiState.opTypeIndex == 0 || entry.actionType == actionTypes[uiState.opTypeIndex - 1]) &&
-                (searchQuery.isBlank() || listOf(entry.actorIdentity, entry.packageName, entry.path,
-                    appNames[entry.actorIdentity].orEmpty()).any { it.contains(searchQuery, ignoreCase = true) })
+    val names = appNames.toMap()
+    val opTypeIndex = uiState.opTypeIndex
+    val filteredEntries by produceState(entries, entries, searchQuery, opTypeIndex, names) {
+        value = withContext(Dispatchers.Default) {
+            entries.filter { entry ->
+                (opTypeIndex == 0 || entry.actionType == actionTypes[opTypeIndex - 1]) &&
+                    (searchQuery.isBlank() || entry.actorIdentity.contains(searchQuery, ignoreCase = true) ||
+                        entry.packageName.contains(searchQuery, ignoreCase = true) ||
+                        entry.path.contains(searchQuery, ignoreCase = true) ||
+                        names[entry.actorIdentity].orEmpty().contains(searchQuery, ignoreCase = true))
+            }
         }
     }
 

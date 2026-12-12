@@ -36,6 +36,8 @@ public class Hooker {
       return callBackup(args);
     int callerUid = android.os.Binder.getCallingUid();
     Object[] actualArgs = unwrapArgs(args);
+    if (PickerMediaHooks.isPickerQuery(actualArgs))
+      return PickerMediaHooks.query(this, args);
     logQueryArgs(this, actualArgs, callerUid);
     ProjectionPatch projectionPatch = ProjectionPatch.apply(args, actualArgs);
     QueryIntent queryIntent = QueryIntent.from(actualArgs);
@@ -164,6 +166,7 @@ public class Hooker {
       if (!installQueryOn(c))
         logInstallWarn("java hook query still pending class=" + name);
       ThumbnailHooks.installOn(c);
+      PickerMediaHooks.installOn(c);
     }
     if (!matchedMediaProvider)
       logInstallInfo("java hook attachInfo skip provider=" + clazz.getName() +

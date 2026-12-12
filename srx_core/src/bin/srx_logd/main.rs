@@ -155,10 +155,10 @@ fn run_control(command: Option<String>) -> io::Result<()> {
         return run_monitor_command("policy");
     }
     if command == "clear-monitor" {
-        return monitor_query::clear(Path::new("/data/adb/modules/storage.redirect.x"));
+        return run_monitor_command("clear");
     }
     if command == CONTROL_CLEAR_ALL {
-        monitor_query::clear(Path::new("/data/adb/modules/storage.redirect.x"))?;
+        run_monitor_command("clear")?;
     }
     request_control(&command)
 }

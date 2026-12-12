@@ -111,6 +111,14 @@ impl<'a> Connection<'a> {
             stmt,
         })
     }
+    fn execute(&self, sql: &CStr) -> io::Result<()> {
+        let stmt = self.statement(sql)?;
+        if unsafe { (self.api.step)(stmt.stmt) } == 101 {
+            Ok(())
+        } else {
+            Err(self.error())
+        }
+    }
     fn error(&self) -> io::Error {
         io::Error::other(
             unsafe { CStr::from_ptr((self.api.error)(self.db)) }
@@ -160,16 +168,57 @@ impl Drop for Prepared<'_> {
     }
 }
 
+#[cfg(not(target_os = "android"))]
 pub fn rows(path: &Path, before: i64, after: i64, limit: usize) -> io::Result<Vec<Value>> {
+    read_page(path, before, after, limit).map(|page| page.entries)
+}
+
+struct MonitorPage {
+    sequence: i64,
+    entries: Vec<Value>,
+}
+
+fn read_page(path: &Path, before: i64, after: i64, limit: usize) -> io::Result<MonitorPage> {
     let api = Api::load()?;
     let connection = Connection::open(&api, path, 1)?;
-    let stmt=connection.statement(c"SELECT id,timestamp,uid,pid,writer,package,path,func,status,flags FROM records WHERE (?1=0 OR id<?1) AND id>?2 AND uid>=0 AND uid<100000 AND uid!=1000 AND (path='/storage/emulated/0' OR path LIKE '/storage/emulated/0/%') AND func NOT IN ('open','media_open') ORDER BY id DESC LIMIT ?3")?;
+    connection.execute(c"BEGIN")?;
+    let sequence = {
+        let stmt = connection.statement(c"SELECT COALESCE(MAX(id),0) FROM records")?;
+        if unsafe { (api.step)(stmt.stmt) } != 100 {
+            return Err(connection.error());
+        }
+        stmt.number(0)
+    };
+    let entries = read_entries(&connection, before, after, limit)?;
+    connection.execute(c"COMMIT")?;
+    Ok(MonitorPage { sequence, entries })
+}
+
+fn read_entries(
+    connection: &Connection<'_>,
+    before: i64,
+    after: i64,
+    limit: usize,
+) -> io::Result<Vec<Value>> {
+    let bounds = if before > 0 {
+        "id<?1 AND id>?2"
+    } else {
+        "id>?2"
+    };
+    let direction = if after > 0 { "ASC" } else { "DESC" };
+    let sql = CString::new(format!(
+        "SELECT id,timestamp,uid,pid,writer,package,path,func,status,flags FROM records \
+         WHERE {bounds} AND uid>=0 AND uid<100000 AND uid!=1000 \
+         AND (path='/storage/emulated/0' OR path LIKE '/storage/emulated/0/%') \
+         AND func NOT IN ('open','media_open') ORDER BY id {direction} LIMIT ?3"
+    ))?;
+    let stmt = connection.statement(&sql)?;
     stmt.bind(1, before)?;
     stmt.bind(2, after)?;
     stmt.bind(3, limit as i64)?;
     let mut result = Vec::with_capacity(limit);
     loop {
-        match unsafe { (api.step)(stmt.stmt) } {
+        match unsafe { (connection.api.step)(stmt.stmt) } {
             100 => {
                 let op = stmt.text(7);
                 let flags = stmt.number(9);
@@ -216,35 +265,25 @@ pub fn run(module: &Path, before: i64, after: i64, limit: usize) -> io::Result<(
         health["updated_ms"].as_u64().unwrap_or(0)
     };
     let file = module.join("logs/monitor/file_monitor.db");
-    let entries = if file.exists() {
-        rows(&file, before, after, limit + 1)?
+    let page = if file.exists() {
+        read_page(&file, before, after, limit + 1)?
     } else {
-        Vec::new()
+        MonitorPage {
+            sequence: 0,
+            entries: Vec::new(),
+        }
     };
     let stdout = io::stdout();
     let mut stdout = stdout.lock();
     writeln!(
         stdout,
         "{}",
-        json!({"version":2,"enabled":health["enabled"].as_bool().unwrap_or(true),"has_more":entries.len()>limit,"lost":health["lost"].as_u64().unwrap_or(0),
-        "write_errors":health["write_errors"].as_u64().unwrap_or(0),"updated_ms":updated})
+        json!({"version":2,"enabled":health["enabled"].as_bool().unwrap_or(true),"has_more":page.entries.len()>limit,"lost":health["lost"].as_u64().unwrap_or(0),
+        "write_errors":health["write_errors"].as_u64().unwrap_or(0),"updated_ms":updated,"sequence":page.sequence,
+        "generation":health["generation"].as_str().unwrap_or_default()})
     )?;
-    for entry in entries.iter().take(limit) {
+    for entry in page.entries.iter().take(limit) {
         writeln!(stdout, "{entry}")?;
-    }
-    Ok(())
-}
-
-pub fn clear(module_dir: &Path) -> io::Result<()> {
-    let file = module_dir.join("logs/monitor/file_monitor.db");
-    if !file.exists() {
-        return Ok(());
-    }
-    let api = Api::load()?;
-    let connection = Connection::open(&api, &file, 2)?;
-    let statement = connection.statement(c"DELETE FROM records")?;
-    if unsafe { (api.step)(statement.stmt) } != 101 {
-        return Err(connection.error());
     }
     Ok(())
 }

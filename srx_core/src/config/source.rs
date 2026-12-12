@@ -13,7 +13,7 @@ const MAX_CONFIG_FILE_BYTES: u64 = 1024 * 1024;
 
 impl SettingsHub {
     pub fn init(&self, config_dir: Option<&str>) -> bool {
-        let config_dir = {
+        let (config_dir, is_loaded) = {
             let mut state = self.state.lock().unwrap_or_else(|err| err.into_inner());
             if let Some(dir) = config_dir
                 && !dir.is_empty()
@@ -31,17 +31,22 @@ impl SettingsHub {
                 }
             }
 
-            if state.is_loaded {
-                return true;
-            }
-            state.config_dir.clone()
+            (state.config_dir.clone(), state.is_loaded)
         };
+        if is_loaded {
+            let _ = self.reload_from_dir(&config_dir, false);
+            return true;
+        }
 
         let load_started_ms = paths::monotonic_ms();
         let mut loaded_state = SettingsState::new();
         loaded_state.config_dir = config_dir;
+        let fp_started_ms = paths::monotonic_ms();
+        loaded_state.last_fingerprint =
+            super::fingerprint::compute_config_fingerprint(&loaded_state.config_dir);
+        let fp_ms = paths::monotonic_ms().saturating_sub(fp_started_ms);
         loaded_state.should_log_summary =
-            super::fingerprint::should_log_config_summary_once(&loaded_state.config_dir);
+            super::fingerprint::should_log_config_summary_once(loaded_state.last_fingerprint);
         if loaded_state.should_log_summary {
             log::debug!("config mgr init dir={}", loaded_state.config_dir);
         }
@@ -52,10 +57,7 @@ impl SettingsHub {
         let apps_started_ms = paths::monotonic_ms();
         let scanned_app_count = load_app_configs(&mut loaded_state);
         let apps_ms = paths::monotonic_ms().saturating_sub(apps_started_ms);
-        let fp_started_ms = paths::monotonic_ms();
-        loaded_state.last_fingerprint =
-            super::fingerprint::compute_config_fingerprint(&loaded_state.config_dir);
-        let fp_ms = paths::monotonic_ms().saturating_sub(fp_started_ms);
+        super::merge::build_indexes(&mut loaded_state);
         loaded_state.is_loaded = true;
         log_config_load_perf(
             "init",
@@ -97,10 +99,10 @@ impl SettingsHub {
             state.config_dir.clone()
         };
 
-        self.reload_from_dir(&config_dir, false)
+        self.reload_from_dir(&config_dir, false).unwrap_or(false)
     }
 
-    pub fn reload_force(&self) -> bool {
+    pub fn reload_force(&self) -> Option<bool> {
         let config_dir = {
             let state = self.state.lock().unwrap_or_else(|err| err.into_inner());
             state.config_dir.clone()
@@ -108,7 +110,15 @@ impl SettingsHub {
         self.reload_from_dir(&config_dir, true)
     }
 
-    fn reload_from_dir(&self, config_dir: &str, force: bool) -> bool {
+    fn reload_from_dir(&self, config_dir: &str, force: bool) -> Option<bool> {
+        if self
+            .is_reloading
+            .compare_exchange(false, true, Ordering::Acquire, Ordering::Relaxed)
+            .is_err()
+        {
+            return None;
+        }
+        let _reload_guard = ReloadGuard(self);
         let (config_dir, is_loaded, last_fingerprint) = {
             let state = self.state.lock().unwrap_or_else(|err| err.into_inner());
             (
@@ -123,12 +133,12 @@ impl SettingsHub {
                 "config dir unavailable during reload, keep cached state: {}",
                 config_dir
             );
-            return true;
+            return Some(false);
         }
 
         let fingerprint = super::fingerprint::compute_config_fingerprint(&config_dir);
         if !force && is_loaded && fingerprint == last_fingerprint {
-            return true;
+            return Some(false);
         }
 
         log::info!(
@@ -142,7 +152,7 @@ impl SettingsHub {
         let mut loaded_state = SettingsState::new();
         loaded_state.config_dir = config_dir;
         loaded_state.should_log_summary =
-            super::fingerprint::should_log_config_summary_once(&loaded_state.config_dir);
+            super::fingerprint::should_log_config_summary_once(fingerprint);
         let global_started_ms = paths::monotonic_ms();
         if !load_global_config(&mut loaded_state) {
             log::warn!("global config load failed, monitor off");
@@ -153,6 +163,7 @@ impl SettingsHub {
         let apps_started_ms = paths::monotonic_ms();
         let scanned_app_count = load_app_configs(&mut loaded_state);
         let apps_ms = paths::monotonic_ms().saturating_sub(apps_started_ms);
+        super::merge::build_indexes(&mut loaded_state);
         loaded_state.is_loaded = true;
         loaded_state.last_fingerprint = fingerprint;
         log_config_load_perf(
@@ -174,13 +185,25 @@ impl SettingsHub {
 
         let mut state = self.state.lock().unwrap_or_else(|err| err.into_inner());
         if state.config_dir != loaded_state.config_dir {
-            return true;
+            return Some(false);
+        }
+        if state.is_loaded && state.source_fingerprints == loaded_state.source_fingerprints {
+            state.last_fingerprint = fingerprint;
+            return Some(false);
         }
         self.is_fuse_fixer_enabled
             .store(loaded_state.is_fuse_fixer_enabled, Ordering::Relaxed);
         *state = loaded_state;
         self.bump_config_version();
-        true
+        Some(true)
+    }
+}
+
+struct ReloadGuard<'a>(&'a SettingsHub);
+
+impl Drop for ReloadGuard<'_> {
+    fn drop(&mut self) {
+        self.0.is_reloading.store(false, Ordering::Release);
     }
 }
 
@@ -194,6 +217,10 @@ fn load_global_config(state: &mut SettingsState) -> bool {
     let global_path = format!("{}/{}", state.config_dir, GLOBAL_CONFIG_FILE);
     let mut is_too_large = false;
     let content = read_file(&global_path, &mut is_too_large);
+    state.source_fingerprints.insert(
+        GLOBAL_CONFIG_FILE.to_string(),
+        super::fingerprint::content_fingerprint(&content, is_too_large),
+    );
 
     if is_too_large {
         log::warn!("global config too large, ignored: {}", global_path);
@@ -241,6 +268,10 @@ fn load_app_config(state: &mut SettingsState, package_name: &str) -> bool {
     let is_existing = fs::metadata(&app_path).is_ok();
     let mut is_too_large = false;
     let content = read_file(&app_path, &mut is_too_large);
+    state.source_fingerprints.insert(
+        format!("{}/{}.json", APPS_CONFIG_DIR, package_name),
+        super::fingerprint::content_fingerprint(&content, is_too_large),
+    );
     if content.is_empty() {
         if is_too_large {
             log::warn!("app config too large, ignored: {}", package_name);
@@ -298,9 +329,13 @@ fn get_app_config_files(state: &SettingsState) -> Vec<String> {
 }
 
 // 超过 MAX_CONFIG_FILE_BYTES 返回空并置位 is_too_large
-fn read_file(path: &str, is_too_large: &mut bool) -> String {
+pub(super) fn read_file(path: &str, is_too_large: &mut bool) -> String {
     *is_too_large = false;
-    let metadata = match fs::metadata(path) {
+    let file = match fs::File::open(path) {
+        Ok(file) => file,
+        Err(_) => return String::new(),
+    };
+    let metadata = match file.metadata() {
         Ok(metadata) => metadata,
         Err(_) => return String::new(),
     };
@@ -310,13 +345,16 @@ fn read_file(path: &str, is_too_large: &mut bool) -> String {
         return String::new();
     }
 
-    let mut file = match fs::File::open(path) {
-        Ok(file) => file,
-        Err(_) => return String::new(),
-    };
-
     let mut content = String::new();
-    if file.read_to_string(&mut content).is_err() {
+    if file
+        .take(MAX_CONFIG_FILE_BYTES + 1)
+        .read_to_string(&mut content)
+        .is_err()
+    {
+        return String::new();
+    }
+    if content.len() as u64 > MAX_CONFIG_FILE_BYTES {
+        *is_too_large = true;
         return String::new();
     }
     content

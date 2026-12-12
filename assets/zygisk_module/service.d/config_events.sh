@@ -130,17 +130,18 @@ build_config_state_file() {
     [ -f "$config_file" ] || continue
     package_name=$(basename "$config_file" .json)
     [ -n "$package_name" ] || continue
-    mtime=$(stat -c '%Y' "$config_file" 2>/dev/null)
-    size=$(stat -c '%s' "$config_file" 2>/dev/null)
-    mtime=${mtime:-0}
+    signature=$(cksum < "$config_file" 2>/dev/null)
+    checksum=${signature%% *}
+    size=${signature#* }
+    checksum=${checksum:-0}
     size=${size:-0}
     if is_effective_package_config "$package_name"; then
       effective=1
     else
       effective=0
     fi
-    # 状态行格式：包名|mtime|size|是否生效(0/1)
-    echo "$package_name|$mtime|$size|$effective" >> "$output_file"
+    # 状态行格式：包名|内容校验值|size|是否生效(0/1)
+    echo "$package_name|$checksum|$size|$effective" >> "$output_file"
   done
 
   sort -o "$output_file" "$output_file" 2>/dev/null
@@ -235,11 +236,6 @@ handle_config_changes() {
   new_state_file="$3"
   should_refresh_runtime=0
 
-  sync_shared_config_dir
-
-  # 变更处理前刷新一次 UID 映射，避免共享 UID 关系过期。
-  refresh_uid_map
-
   for package_name in $changed_packages; do
     is_skipped_package "$package_name" && continue
 
@@ -279,8 +275,8 @@ handle_config_changes() {
 start_package_event_collector() {
   (
     mkdir -p "$APPS_CONFIG_DIR"
-    sync_shared_config_dir
     sync_uninstalled_app_configs
+    sync_shared_config_dir
 
     while true; do
       watch_args=""
@@ -324,22 +320,16 @@ start_config_event_collector() {
     while true; do
       inotifyd - "$APPS_CONFIG_DIR":wcmdn "$CONFIG_DIR":wcmdn 2>/dev/null |
       while IFS= read -r event_line; do
-        # 仅处理 .json 文件事件
         case "$event_line" in
-          *".json") ;;
+          *".json"|*"system_writer_uids.list") ;;
           *) continue ;;
         esac
 
         # 去抖：读取 1 秒内的后续事件一起处理
         while read -t 1 -r _; do :; done
 
+        refresh_uid_map
         sync_shared_config_dir
-
-        case "$event_line" in
-          *"global.json")
-            continue
-            ;;
-        esac
 
         if [ -f "$CONFIG_STATE_FILE" ]; then
           cp "$CONFIG_STATE_FILE" "$tmp_old_state"

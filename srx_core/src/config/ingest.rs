@@ -3,6 +3,7 @@ use crate::domain::PathMapping;
 use crate::platform::paths;
 use serde_json::Value;
 use std::collections::HashMap;
+use std::sync::Arc;
 
 pub fn parse_global_config(state: &mut SettingsState, json_content: &str) -> bool {
     let parsed: Value = match serde_json::from_str(json_content) {
@@ -215,7 +216,7 @@ pub fn parse_app_config(state: &mut SettingsState, package_name: &str, json_cont
         return false;
     }
 
-    state.apps.insert(package_name.to_string(), app_profile);
+    Arc::make_mut(&mut state.apps).insert(package_name.to_string(), app_profile);
     if state.should_log_summary {
         log::debug!(
             "app loaded: {} users={}",

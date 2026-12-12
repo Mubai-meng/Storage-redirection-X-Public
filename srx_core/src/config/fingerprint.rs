@@ -42,51 +42,59 @@ pub fn compute_config_fingerprint(config_dir: &str) -> u64 {
 }
 
 // marker 文件 O_EXCL 成功即首次出现，用于一次性输出摘要日志
-pub fn should_log_config_summary_once(config_dir: &str) -> bool {
-    let fingerprint = compute_config_fingerprint(config_dir);
-    let _ = fs::create_dir_all(module_paths::LOG_DIR);
-
-    if let Ok(entries) = fs::read_dir(module_paths::LOG_DIR) {
-        let mut marker_paths = Vec::new();
-        for entry in entries.flatten() {
-            let name = entry.file_name().to_string_lossy().to_string();
-            if !name.starts_with("config_") || !name.ends_with(".marker") {
-                continue;
-            }
-            marker_paths.push(format!("{}/{}", module_paths::LOG_DIR, name));
-        }
-
-        const MAX_MARKERS: usize = 8;
-        if marker_paths.len() > MAX_MARKERS {
-            marker_paths.sort();
-            let remove_count = marker_paths.len() - MAX_MARKERS;
-            for path in marker_paths.iter().take(remove_count) {
-                let _ = fs::remove_file(path);
-            }
-        }
-    }
-
+pub fn should_log_config_summary_once(fingerprint: u64) -> bool {
     let marker_path = format!(
         "{}/config_{}.marker",
         module_paths::LOG_DIR,
         format_fingerprint_hex(fingerprint)
     );
 
-    let Ok(c_path) = CString::new(marker_path) else {
+    let Ok(c_path) = CString::new(marker_path.as_str()) else {
         return true;
     };
-    let fd = unsafe {
-        open(
-            c_path.as_ptr(),
-            O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC,
-            0o600,
-        )
-    };
+    let mut fd = create_marker(&c_path);
+    if fd < 0 && last_errno() == libc::ENOENT {
+        let _ = fs::create_dir_all(module_paths::LOG_DIR);
+        fd = create_marker(&c_path);
+    }
     if fd >= 0 {
         unsafe { libc::close(fd) };
+        prune_summary_markers(&marker_path);
         return true;
     }
     last_errno() != libc::EEXIST
+}
+
+fn create_marker(path: &CString) -> i32 {
+    unsafe { open(path.as_ptr(), O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0o600) }
+}
+
+fn prune_summary_markers(current_path: &str) {
+    let Ok(entries) = fs::read_dir(module_paths::LOG_DIR) else {
+        return;
+    };
+    let mut marker_paths: Vec<String> = entries
+        .flatten()
+        .filter_map(|entry| {
+            let name = entry.file_name().to_string_lossy().to_string();
+            (name.starts_with("config_") && name.ends_with(".marker"))
+                .then(|| format!("{}/{}", module_paths::LOG_DIR, name))
+        })
+        .filter(|path| path != current_path)
+        .collect();
+    const MAX_OTHER_MARKERS: usize = 7;
+    if marker_paths.len() <= MAX_OTHER_MARKERS {
+        return;
+    }
+    marker_paths.sort();
+    for path in marker_paths.iter().take(marker_paths.len() - MAX_OTHER_MARKERS) {
+        let _ = fs::remove_file(path);
+    }
+}
+
+pub(super) fn content_fingerprint(content: &str, is_too_large: bool) -> u64 {
+    let hash = fnv_update(FNV_OFFSET_BASIS, content.as_bytes());
+    fnv_update(hash, &[u8::from(is_too_large)])
 }
 
 fn add_file_stat(mut hash: u64, path: &str) -> u64 {

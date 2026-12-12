@@ -2,7 +2,7 @@ use crate::domain::PathMapping;
 use crate::platform::module_paths;
 use once_cell::sync::Lazy;
 use std::collections::{HashMap, HashSet};
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 mod fingerprint;
@@ -35,11 +35,19 @@ pub enum RawUserEnabledState {
     Unavailable,
 }
 
+struct RedirectOwner {
+    final_path: String,
+    package_name: Option<String>,
+}
+
 struct SettingsState {
     config_dir: String,
     is_file_monitor_enabled: bool,
     is_fuse_fixer_enabled: bool,
-    apps: HashMap<String, AppProfile>,
+    apps: Arc<HashMap<String, AppProfile>>,
+    owners_by_user: Arc<HashMap<i32, Vec<RedirectOwner>>>,
+    enabled_users: HashSet<i32>,
+    source_fingerprints: HashMap<String, u64>,
     is_loaded: bool,
     should_log_summary: bool,
     last_fingerprint: u64,
@@ -52,7 +60,10 @@ impl SettingsState {
             config_dir: module_paths::CONFIG_DIR.to_string(),
             is_file_monitor_enabled: false,
             is_fuse_fixer_enabled: false,
-            apps: HashMap::new(),
+            apps: Arc::new(HashMap::new()),
+            owners_by_user: Arc::new(HashMap::new()),
+            enabled_users: HashSet::new(),
+            source_fingerprints: HashMap::new(),
             is_loaded: false,
             should_log_summary: true,
             last_fingerprint: 0,
@@ -65,6 +76,7 @@ pub struct SettingsHub {
     state: Mutex<SettingsState>,
     config_version: AtomicU64,
     is_fuse_fixer_enabled: AtomicBool,
+    is_reloading: AtomicBool,
 }
 
 impl SettingsHub {
@@ -73,6 +85,7 @@ impl SettingsHub {
             state: Mutex::new(SettingsState::new()),
             config_version: AtomicU64::new(0),
             is_fuse_fixer_enabled: AtomicBool::new(false),
+            is_reloading: AtomicBool::new(false),
         }
     }
 
@@ -81,11 +94,11 @@ impl SettingsHub {
     }
 
     pub fn config_version(&self) -> u64 {
-        self.config_version.load(Ordering::Relaxed)
+        self.config_version.load(Ordering::Acquire)
     }
 
     fn bump_config_version(&self) {
-        self.config_version.fetch_add(1, Ordering::Relaxed);
+        self.config_version.fetch_add(1, Ordering::Release);
     }
 }
 

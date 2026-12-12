@@ -141,14 +141,7 @@ impl SettingsHub {
             return false;
         }
         let user_id = platform::user_id_from_uid(app_uid);
-        for app in state.apps.values() {
-            if let Some(user) = app.user_profiles.get(&user_id)
-                && user.is_enabled
-            {
-                return true;
-            }
-        }
-        false
+        state.enabled_users.contains(&user_id)
     }
 
     pub fn get_app_count(&self) -> usize {

@@ -111,9 +111,6 @@ impl RuntimeFlow {
             self.app_pid
         );
 
-        let config_reload_started_ms = monotonic_ms();
-        config.reload_if_changed();
-        metrics.config_reload_ms = monotonic_ms().saturating_sub(config_reload_started_ms);
         let shared_uid_started_ms = monotonic_ms();
         policy::refresh_shared_uid_cache();
         metrics.shared_uid_ms = monotonic_ms().saturating_sub(shared_uid_started_ms);
@@ -181,9 +178,7 @@ impl RuntimeFlow {
             self.should_keep_module_loaded = true;
         }
 
-        let enabled_scan_started_ms = monotonic_ms();
-        let has_enabled_apps = config.has_enabled_redirect_apps_for_user(self.app_uid);
-        metrics.enabled_scan_ms = monotonic_ms().saturating_sub(enabled_scan_started_ms);
+        let has_enabled_apps = writer_context.has_enabled_apps;
         // 零配置 MediaProvider 也保留 hook，等待后续 inotify reload 动态接管
         if is_system_writer
             && writer_context.is_media_provider

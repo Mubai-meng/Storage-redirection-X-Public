@@ -1,8 +1,9 @@
-use super::{AppProfile, SettingsHub, UserProfile};
+use super::{AppProfile, RedirectOwner, SettingsHub, SettingsState, UserProfile};
 use crate::domain::PathMapping;
 use crate::platform::{self, paths};
 use crate::redirect::policy;
 use std::collections::{HashMap, HashSet};
+use std::sync::Arc;
 
 const SELF_PACKAGE_NAME: &str = "com.storage.redirect.x";
 
@@ -13,7 +14,7 @@ impl SettingsHub {
             if !state.is_loaded {
                 return Vec::new();
             }
-            state.apps.clone()
+            Arc::clone(&state.apps)
         };
 
         let user_id = platform::user_id_from_uid(app_uid);
@@ -21,7 +22,7 @@ impl SettingsHub {
         let mut target_by_current: HashMap<String, String> = HashMap::new();
         let mut applied_shared_keys: HashSet<String> = HashSet::new();
 
-        for (package_name, app) in &apps {
+        for (package_name, app) in apps.iter() {
             if policy::is_shared_group_package(package_name) {
                 let mut members = policy::get_shared_group_members(package_name);
                 if members.is_empty() {
@@ -80,14 +81,9 @@ impl SettingsHub {
     // 按重定向落点推断应用。公共 request_path 上的条目不能用于归属，
     // 否则一个应用映射公共目录会把其他调用方的同目录条目误判成该应用。
     pub fn resolve_redirect_package_by_path_for_user(&self, app_uid: i32, path: &str) -> String {
-        let apps = {
-            let state = self.state.lock().unwrap_or_else(|err| err.into_inner());
-            if !state.is_loaded || path.is_empty() {
-                return String::new();
-            }
-            state.apps.clone()
-        };
-
+        if path.is_empty() {
+            return String::new();
+        }
         let user_id = platform::user_id_from_uid(app_uid);
         let normalized = paths::normalize(path);
         let storage_prefix = format!("/storage/emulated/{}/", user_id);
@@ -95,53 +91,78 @@ impl SettingsHub {
             return String::new();
         }
 
-        let mut matched_package = String::new();
-        let mut matched_prefix_len = 0usize;
-        let mut is_ambiguous = false;
+        let owners_by_user = {
+            let state = self.state.lock().unwrap_or_else(|err| err.into_inner());
+            if !state.is_loaded {
+                return String::new();
+            }
+            Arc::clone(&state.owners_by_user)
+        };
+        let Some(owners) = owners_by_user.get(&user_id) else {
+            return String::new();
+        };
+        owners
+            .iter()
+            .find(|owner| {
+                normalized == owner.final_path
+                    || normalized
+                        .strip_prefix(&owner.final_path)
+                        .is_some_and(|suffix| suffix.starts_with('/'))
+            })
+            .and_then(|owner| owner.package_name.clone())
+            .unwrap_or_default()
+    }
+}
 
-        for (package_name, app) in &apps {
+pub(super) fn build_indexes(state: &mut SettingsState) {
+    let mut owners_by_user: HashMap<i32, HashMap<String, Option<String>>> = HashMap::new();
+    for (package_name, app) in state.apps.iter() {
+        for (&user_id, user) in &app.user_profiles {
+            if !user.is_enabled {
+                continue;
+            }
+            state.enabled_users.insert(user_id);
             if package_name == SELF_PACKAGE_NAME || policy::is_system_writer_package(package_name) {
                 continue;
             }
-
-            let user = match app.user_profiles.get(&user_id) {
-                Some(user) if user.is_enabled => user,
-                _ => continue,
-            };
-
+            let owners = owners_by_user.entry(user_id).or_default();
             for mapping in &user.path_mappings {
                 if mapping.final_path.is_empty() {
                     continue;
                 }
-
-                let is_exact = normalized == mapping.final_path;
-                let is_prefix =
-                    paths::starts_with(&normalized, &format!("{}/", mapping.final_path));
-                if !is_exact && !is_prefix {
-                    continue;
-                }
-
-                let prefix_len = mapping.final_path.len();
-                if prefix_len < matched_prefix_len {
-                    continue;
-                }
-                if prefix_len > matched_prefix_len {
-                    matched_package = package_name.to_string();
-                    matched_prefix_len = prefix_len;
-                    is_ambiguous = false;
-                    continue;
-                }
-                if matched_package != *package_name {
-                    is_ambiguous = true;
-                }
+                owners
+                    .entry(mapping.final_path.clone())
+                    .and_modify(|owner| {
+                        if owner.as_ref() != Some(package_name) {
+                            *owner = None;
+                        }
+                    })
+                    .or_insert_with(|| Some(package_name.clone()));
             }
         }
-
-        if is_ambiguous {
-            return String::new();
-        }
-        matched_package
     }
+    state.owners_by_user = Arc::new(
+        owners_by_user
+            .into_iter()
+            .map(|(user_id, owners)| {
+                let mut owners: Vec<_> = owners
+                    .into_iter()
+                    .map(|(final_path, package_name)| RedirectOwner {
+                        final_path,
+                        package_name,
+                    })
+                    .collect();
+                owners.sort_by(|left, right| {
+                    right
+                        .final_path
+                        .len()
+                        .cmp(&left.final_path.len())
+                        .then_with(|| left.final_path.cmp(&right.final_path))
+                });
+                (user_id, owners)
+            })
+            .collect(),
+    );
 }
 
 fn is_shared_group_consistent(
@@ -156,7 +177,7 @@ fn is_shared_group_consistent(
     }
 
     let writer_name = policy::get_system_writer_name(package_name);
-    let mut active_configs: Vec<(String, UserProfile)> = Vec::new();
+    let mut active_configs: Vec<(&str, &UserProfile)> = Vec::new();
 
     for member in &group_members {
         let app = match apps.get(member) {
@@ -187,14 +208,14 @@ fn is_shared_group_consistent(
                 return false;
             }
         };
-        active_configs.push((member.clone(), user.clone()));
+        active_configs.push((member, user));
     }
 
     if active_configs.is_empty() {
         return false;
     }
 
-    let base = &active_configs[0].1;
+    let base = active_configs[0].1;
     for (member_name, member_config) in active_configs.iter().skip(1) {
         if !is_user_profile_equivalent(base, member_config) {
             if should_log_warning {

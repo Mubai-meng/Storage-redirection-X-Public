@@ -47,7 +47,7 @@ refresh_uid_map() {
   fi
 
   mkdir -p "$CONFIG_DIR"
-  tmp_uids_file="${SYSTEM_WRITER_UIDS_FILE}.tmp"
+  tmp_uids_file=$(mktemp "${SYSTEM_WRITER_UIDS_FILE}.tmp.XXXXXX") || return 1
 
   {
     echo "# package:uid"
@@ -58,12 +58,35 @@ refresh_uid_map() {
 
   entry_count=$(grep -c '^[^#].*:[0-9][0-9]*$' "$tmp_uids_file" 2>/dev/null)
   if [ "$entry_count" -gt 0 ]; then
-    mv "$tmp_uids_file" "$SYSTEM_WRITER_UIDS_FILE"
-    chmod 644 "$SYSTEM_WRITER_UIDS_FILE"
+    if cmp -s "$tmp_uids_file" "$SYSTEM_WRITER_UIDS_FILE"; then
+      rm -f "$tmp_uids_file"
+    else
+      chmod 644 "$tmp_uids_file" && mv "$tmp_uids_file" "$SYSTEM_WRITER_UIDS_FILE" || return 1
+    fi
     echo "$now_sec" > "$UID_MAP_LAST_REFRESH_FILE"
   else
     rm -f "$tmp_uids_file"
   fi
+}
+
+sync_shared_config_file() {
+  shared_source="$1"
+  shared_target="$2"
+  if [ ! -f "$shared_source" ]; then
+    [ ! -f "$shared_target" ] || rm -f "$shared_target" 2>/dev/null
+    return $?
+  fi
+  cmp -s "$shared_source" "$shared_target" && return 0
+
+  shared_temporary=$(mktemp "$shared_target.tmp.XXXXXX") || return 1
+  if cp "$shared_source" "$shared_temporary" 2>/dev/null && \
+    chmod 644 "$shared_temporary" 2>/dev/null && \
+    chcon u:object_r:shell_data_file:s0 "$shared_temporary" 2>/dev/null && \
+    mv "$shared_temporary" "$shared_target" 2>/dev/null; then
+    return 0
+  fi
+  rm -f "$shared_temporary"
+  return 1
 }
 
 sync_shared_config_dir() {
@@ -75,45 +98,28 @@ sync_shared_config_dir() {
     return 1
   }
   chmod 755 "$shared_config_dir" "$shared_apps_dir" 2>/dev/null
-  chcon -R u:object_r:shell_data_file:s0 "$shared_config_dir" 2>/dev/null
-
-  if [ -f "$CONFIG_DIR/global.json" ]; then
-    tmp_global="$shared_config_dir/global.json.tmp"
-    cp "$CONFIG_DIR/global.json" "$tmp_global" 2>/dev/null && \
-      chmod 644 "$tmp_global" 2>/dev/null && \
-      chcon u:object_r:shell_data_file:s0 "$tmp_global" 2>/dev/null && \
-      mv "$tmp_global" "$shared_config_dir/global.json" 2>/dev/null
-  else
-    rm -f "$shared_config_dir/global.json" "$shared_config_dir/global.json.tmp" 2>/dev/null
+  chcon u:object_r:shell_data_file:s0 "$shared_config_dir" "$shared_apps_dir" 2>/dev/null
+  if [ "${shared_labels_ready:-0}" -eq 0 ]; then
+    chcon -R u:object_r:shell_data_file:s0 "$shared_config_dir" 2>/dev/null && shared_labels_ready=1
   fi
 
-  if [ -f "$SYSTEM_WRITER_UIDS_FILE" ]; then
-    tmp_uid="$shared_config_dir/system_writer_uids.list.tmp"
-    cp "$SYSTEM_WRITER_UIDS_FILE" "$tmp_uid" 2>/dev/null && \
-      chmod 644 "$tmp_uid" 2>/dev/null && \
-      chcon u:object_r:shell_data_file:s0 "$tmp_uid" 2>/dev/null && \
-      mv "$tmp_uid" "$shared_config_dir/system_writer_uids.list" 2>/dev/null
-  fi
+  shared_sync_failed=0
+  sync_shared_config_file "$CONFIG_DIR/global.json" "$shared_config_dir/global.json" || shared_sync_failed=1
+  sync_shared_config_file "$SYSTEM_WRITER_UIDS_FILE" "$shared_config_dir/system_writer_uids.list" || shared_sync_failed=1
 
   for shared_file in "$shared_apps_dir"/*.json; do
     [ -f "$shared_file" ] || continue
-    shared_name=$(basename "$shared_file")
-    [ -f "$APPS_CONFIG_DIR/$shared_name" ] || rm -f "$shared_file" 2>/dev/null
+    shared_name=${shared_file##*/}
+    [ -f "$APPS_CONFIG_DIR/$shared_name" ] || rm -f "$shared_file" 2>/dev/null || shared_sync_failed=1
   done
 
   if [ -d "$APPS_CONFIG_DIR" ]; then
     for config_file in "$APPS_CONFIG_DIR"/*.json; do
       [ -f "$config_file" ] || continue
-      config_name=$(basename "$config_file")
-      tmp_app="$shared_apps_dir/$config_name.tmp"
-      cp "$config_file" "$tmp_app" 2>/dev/null && \
-        chmod 644 "$tmp_app" 2>/dev/null && \
-        chcon u:object_r:shell_data_file:s0 "$tmp_app" 2>/dev/null && \
-        mv "$tmp_app" "$shared_apps_dir/$config_name" 2>/dev/null
+      config_name=${config_file##*/}
+      sync_shared_config_file "$config_file" "$shared_apps_dir/$config_name" || shared_sync_failed=1
     done
   fi
 
-  chcon -R u:object_r:shell_data_file:s0 "$shared_config_dir" 2>/dev/null
-
-  return 0
+  return "$shared_sync_failed"
 }

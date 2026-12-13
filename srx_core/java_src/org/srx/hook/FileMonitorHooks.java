@@ -39,13 +39,15 @@ public final class FileMonitorHooks extends Hooker {
   private static final String SOURCE = Long.toString(System.nanoTime());
   private static long reportedLost;
   private static final class Event {
-    final int uid, flags, status;
+    final int uid, flags, status, callerPid;
     final long time;
     final String writer, path, operation;
-    Event(int uid, int flags, int status, String writer, String path, String operation) {
+    Event(
+        int uid, int flags, int status, int callerPid, String writer, String path, String operation) {
       this.uid = uid;
       this.flags = flags;
       this.status = status;
+      this.callerPid = callerPid;
       this.writer = writer;
       this.path = path;
       this.operation = operation;
@@ -479,7 +481,11 @@ public final class FileMonitorHooks extends Hooker {
 
   private void emit(int uid, String input, String operation, int status) {
     if (!isEnabled || operation.equals("open") || operation.equals("media_open")
-        || uid < 0 || uid / 100000 != 0 || uid == 1000)
+        || uid < 0 || uid / 100000 != 0)
+      return;
+    // 普通应用的包名由 UID 直接映射；只有共享 UID 需要逐事件解析调用进程。
+    int callerPid = uid == 1000 ? issuingPid(uid) : android.os.Process.myPid();
+    if (uid == 1000 && callerPid <= 0)
       return;
     String path = MonitorProtocol.storagePath(input);
     if (path == null) return;
@@ -491,8 +497,18 @@ public final class FileMonitorHooks extends Hooker {
     if (operation.equals("creat") || operation.equals("mkdir") || operation.endsWith("insert"))
       flags |= MonitorProtocol.CREATE;
     final String writer = provider.getContext().getPackageName();
-    EVENTS.offer(new Event(uid, flags, status, writer, path, operation));
+    EVENTS.offer(new Event(uid, flags, status, callerPid, writer, path, operation));
     requestDrain();
+  }
+
+  // FUSE 请求头带真实调用方 PID；Binder 入口的 calling pid 就是发起进程。
+  // 两者都拿不到时回退到自身 PID，与普通应用事件的语义保持一致。
+  private static int issuingPid(int uid) {
+    int fusePid = Hooker.fuseCallerPid(uid);
+    if (fusePid > 0)
+      return fusePid;
+    int binderPid = Binder.getCallingPid();
+    return binderPid > 0 ? binderPid : android.os.Process.myPid();
   }
 
   private static void requestDrain() {
@@ -528,7 +544,7 @@ public final class FileMonitorHooks extends Hooker {
         data.writeInterfaceToken(MonitorProtocol.DESCRIPTOR);
         data.writeLong(event.time);
         data.writeInt(event.uid);
-        data.writeInt(android.os.Process.myPid());
+        data.writeInt(event.callerPid);
         data.writeString(event.writer);
         data.writeString(event.path);
         data.writeString(event.operation);

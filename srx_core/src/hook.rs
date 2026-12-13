@@ -13,6 +13,7 @@ mod runtime;
 pub mod stats;
 mod util;
 
+use self::caller::FUSE_CALLER_MAX_AGE_MS;
 use std::ffi::{CStr, c_char};
 
 pub(crate) use jni_query::{
@@ -31,6 +32,18 @@ pub(crate) fn capture_fuse_caller(uid: i32) {
         context::set_fuse_caller_pid(-1);
     }
     context::set_fuse_caller_uid(uid);
+}
+
+// 仅在记录的 UID 与 FUSE 请求头一致时返回 PID，避免把同一请求内其他身份带出去。
+pub(crate) fn fuse_caller_pid(uid: i32) -> i32 {
+    if context::get_fuse_caller_uid() != uid {
+        return -1;
+    }
+    let age_ms = context::get_fuse_caller_uid_age_ms();
+    if !(0..=FUSE_CALLER_MAX_AGE_MS).contains(&age_ms) {
+        return -1;
+    }
+    context::get_fuse_caller_pid()
 }
 
 pub(crate) fn refresh_runtime_config_throttled() {

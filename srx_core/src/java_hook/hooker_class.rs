@@ -31,6 +31,14 @@ unsafe extern "C" fn capture_fuse_caller(_env: *mut JNIEnv, _class: jclass, uid:
     crate::hook::capture_fuse_caller(uid);
 }
 
+unsafe extern "C" fn fuse_caller_pid(
+    _env: *mut JNIEnv,
+    _class: jclass,
+    uid: jni_sys::jint,
+) -> jni_sys::jint {
+    crate::hook::fuse_caller_pid(uid)
+}
+
 pub fn init(env: *mut JNIEnv, hooker_class: jclass) -> bool {
     if env.is_null() || hooker_class.is_null() {
         return false;
@@ -44,6 +52,11 @@ pub fn init(env: *mut JNIEnv, hooker_class: jclass) -> bool {
             name: c"captureFuseCaller".as_ptr() as *mut _,
             signature: c"(I)V".as_ptr() as *mut _,
             fnPtr: capture_fuse_caller as *mut _,
+        },
+        JNINativeMethod {
+            name: c"fuseCallerPid".as_ptr() as *mut _,
+            signature: c"(I)I".as_ptr() as *mut _,
+            fnPtr: fuse_caller_pid as *mut _,
         },
         JNINativeMethod {
             name: c"refreshProviderLibraries".as_ptr() as *mut _,

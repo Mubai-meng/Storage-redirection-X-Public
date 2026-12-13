@@ -164,7 +164,7 @@ public final class MonitorServer extends Binder {
     String operation = data.readString();
     int status = data.readInt();
     int eventFlags = data.readInt();
-    if (!isEnabled || uid < 0 || uid / 100000 != 0 || uid == 1000 || path == null)
+    if (!isEnabled || uid < 0 || uid / 100000 != 0 || path == null)
       return true;
     if (!trusted(Binder.getCallingUid(), writer))
       throw new SecurityException("MediaProvider event required");
@@ -175,6 +175,33 @@ public final class MonitorServer extends Binder {
         pendingEvents.add(new Pending(time, uid, pid, writer, path, operation, status, eventFlags));
     }
     return true;
+  }
+
+  // 共享 UID 的写入只能靠调用进程定位到具体应用，解析不出就丢弃。
+  private static String resolveSharedUidActor(int callerPid) {
+    if (callerPid <= 0)
+      return null;
+    String name = sharedUidPackage(callerPid);
+    if (name == null || name.isEmpty() || MonitorProtocol.providerPackage(name))
+      return null;
+    return name;
+  }
+
+  // cmdline 在容器化进程里可能是 "<pkg>:<service>" 形式，取包名部分
+  private static String sharedUidPackage(int pid) {
+    try {
+      byte[] bytes = Files.readAllBytes(new File("/proc/" + pid + "/cmdline").toPath());
+      int end = 0;
+      while (end < bytes.length && bytes[end] != 0)
+        end++;
+      if (end == 0)
+        return null;
+      String name = new String(bytes, 0, end, StandardCharsets.UTF_8);
+      int colon = name.indexOf(':');
+      return colon > 0 ? name.substring(0, colon) : name;
+    } catch (IOException | RuntimeException error) {
+      return null;
+    }
   }
 
   private boolean handleControl(int code, Parcel data, Parcel reply) {
@@ -249,6 +276,14 @@ public final class MonitorServer extends Binder {
     }
     ArrayList<MonitorRecord> records = new ArrayList<>(batch.size());
     for (Pending item : batch) {
+      if (item.uid == 1000) {
+        String actor = resolveSharedUidActor(item.pid);
+        if (actor == null)
+          continue;
+        records.add(new MonitorRecord(item.time, item.uid, item.pid, item.writer, actor, item.path,
+            item.operation, item.status, item.flags));
+        continue;
+      }
       Identity who = identity(item.uid);
       if (!MonitorProtocol.acceptsActor(item.uid, who.packages))
         continue;

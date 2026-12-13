@@ -14,7 +14,7 @@ use package::{resolve_caller_package_by_pid, resolve_caller_package_by_uid};
 use std::sync::atomic::{AtomicU64, Ordering};
 
 pub(super) const ANDROID_APP_UID_START: i32 = 10000;
-const FUSE_CALLER_MAX_AGE_MS: i64 = 1500;
+pub(super) const FUSE_CALLER_MAX_AGE_MS: i64 = 1500;
 const BINDER_SAVED_CALLER_MAX_AGE_MS: i64 = 1500;
 const BINDER_SAVED_CALLER_HARD_LIMIT_MS: i64 = 30_000;
 const CALLER_LOG_SAMPLE_STEP: u64 = 1024;

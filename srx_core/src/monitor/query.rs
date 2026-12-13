@@ -208,7 +208,7 @@ fn read_entries(
     let direction = if after > 0 { "ASC" } else { "DESC" };
     let sql = CString::new(format!(
         "SELECT id,timestamp,uid,pid,writer,package,path,func,status,flags FROM records \
-         WHERE {bounds} AND uid>=0 AND uid<100000 AND uid!=1000 \
+         WHERE {bounds} AND uid>=0 AND uid<100000 \
          AND (path='/storage/emulated/0' OR path LIKE '/storage/emulated/0/%') \
          AND func NOT IN ('open','media_open') ORDER BY id {direction} LIMIT ?3"
     ))?;

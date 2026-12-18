@@ -115,6 +115,21 @@ impl SettingsHub {
         }
     }
 
+    // 未配置时系统应用默认关闭沙盒，其余应用默认开启
+    pub fn get_sandbox_enabled(&self, package_name: &str, app_uid: i32) -> bool {
+        let state = self.state.lock().unwrap_or_else(|err| err.into_inner());
+        if state.is_loaded && package_name != SELF_PACKAGE_NAME
+            && let Some(value) = state
+                .apps
+                .get(package_name)
+                .and_then(|app| app.user_profiles.get(&platform::user_id_from_uid(app_uid)))
+                .and_then(|user| user.is_sandbox_enabled)
+        {
+            return value;
+        }
+        !policy::is_system_package(package_name)
+    }
+
     pub fn get_path_mappings(&self, package_name: &str, app_uid: i32) -> Vec<PathMapping> {
         let state = self.state.lock().unwrap_or_else(|err| err.into_inner());
         if !state.is_loaded || package_name == SELF_PACKAGE_NAME {

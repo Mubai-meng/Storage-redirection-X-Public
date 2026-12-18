@@ -227,6 +227,7 @@ Android Zygisk 模块 + Kotlin Compose 管理应用，用于存储重定向。
 - 不能以 `/` 开头。
 - 不能包含 `.` 或 `..` 路径段。
 - 不要配置 `Android/data`、`Android/media`、`Android/obb` 等 Android 私有存储目录；管理应用会明确拒绝 `Android/data`。
+- `sandbox_enabled`: 未命中任何规则的路径是否默认重定向到应用私有沙盒；系统应用缺省为 `false`，其他应用缺省为 `true`。关闭后仅执行已配置的规则。
 - `allowed_real_paths` 支持 `*` 和 `?` 通配符。
 - `allowed_real_paths` 支持 `!` 排除前缀，例如 `!Download/Private`。
 - `allowed_real_paths` 支持 `^` 只读前缀，例如 `^Documents/MyApp`。

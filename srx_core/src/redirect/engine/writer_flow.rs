@@ -50,6 +50,8 @@ struct WriterFlow<'a> {
     is_caller_from_inferred: bool,
     enabled_in_memory: bool,
     enabled_in_raw: bool,
+    is_sandbox_enabled: bool,
+    is_sandbox_rule_hit: bool,
     resolved_path: String,
     caller_mappings: Arc<Vec<PathMapping>>,
     mapped_path: String,
@@ -87,6 +89,8 @@ impl<'a> WriterFlow<'a> {
             is_caller_from_inferred: false,
             enabled_in_memory: false,
             enabled_in_raw: false,
+            is_sandbox_enabled: true,
+            is_sandbox_rule_hit: false,
             resolved_path: String::new(),
             caller_mappings: Arc::new(Vec::new()),
             mapped_path: String::new(),
@@ -257,6 +261,8 @@ impl<'a> WriterFlow<'a> {
         let raw_enabled_state =
             config.get_user_enabled_in_raw_config(&self.effective_caller_package, self.user_id);
         self.enabled_in_raw = raw_enabled_state == RawUserEnabledState::Enabled;
+        self.is_sandbox_enabled =
+            config.get_sandbox_enabled(&self.effective_caller_package, self.effective_caller_uid);
         self.enable_ms = paths::monotonic_ms().saturating_sub(enable_started_ms);
         if raw_enabled_state == RawUserEnabledState::Disabled
             || (!self.enabled_in_memory && !self.enabled_in_raw)
@@ -364,6 +370,7 @@ impl<'a> WriterFlow<'a> {
             // 两者的写入都交给后续沙盒回退；代写读取不走重定向，查询改写另行保留只读目录的真实条目
             rule @ (writer::CallerRealPathMatch::Excluded
             | writer::CallerRealPathMatch::ReadOnly) => {
+                self.is_sandbox_rule_hit = true;
                 log::debug!(
                     "writer: {} hit caller={} uid={} path={}",
                     if matches!(rule, writer::CallerRealPathMatch::Excluded) {
@@ -402,6 +409,14 @@ impl<'a> WriterFlow<'a> {
 
     fn resolve_target(&mut self) -> Option<RedirectDecision> {
         self.fallback_started_ms = paths::monotonic_ms();
+        if !self.is_sandbox_enabled && !self.is_sandbox_rule_hit {
+            self.fallback_ms = paths::monotonic_ms().saturating_sub(self.fallback_started_ms);
+            let decision = RedirectDecision {
+                action: RedirectAction::Allow,
+                new_path: String::new(),
+            };
+            return Some(self.finish("sandbox_off", decision, true));
+        }
         self.redirect_target = writer::resolve_system_writer_redirect_target(
             &self.effective_caller_package,
             self.effective_caller_uid,

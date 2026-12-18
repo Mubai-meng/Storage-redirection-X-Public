@@ -16,6 +16,7 @@ pub mod watcher;
 #[derive(Clone)]
 pub struct UserProfile {
     pub is_enabled: bool,
+    pub is_sandbox_enabled: Option<bool>,
     pub allowed_real_paths: Vec<String>,
     pub excluded_real_paths: Vec<String>,
     pub readonly_real_paths: Vec<String>,

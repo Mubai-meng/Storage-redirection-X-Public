@@ -340,4 +340,71 @@ impl MountPlanner {
 
         true
     }
+
+    // 关闭沙盒时不覆盖默认存储，只应用显式规则
+    pub fn apply_rules_only(
+        &mut self,
+        excluded_real_paths: &[String],
+        readonly_real_paths: &[String],
+        denied_real_paths: &[String],
+        path_mappings: &[PathMapping],
+    ) -> bool {
+        if !self.ensure_mount_namespace_prepared() {
+            log::error!("mount ns init failed");
+            return false;
+        }
+
+        let storage_path = format!("/storage/emulated/{}", self.user_id);
+        let data_media_root = format!("/data/media/{}", self.user_id);
+        if !fs::is_directory(&data_media_root) {
+            log::error!("data/media missing: {}", data_media_root);
+            return false;
+        }
+
+        if !path_mappings.is_empty() {
+            let resolved_mappings = self.resolve_path_mappings(path_mappings, &storage_path);
+            log::info!(
+                "rules-only map resolve in={} effective={}",
+                path_mappings.len(),
+                resolved_mappings.len()
+            );
+            let mut is_any_applied = false;
+            let _ = self.apply_resolved_path_mappings(
+                &resolved_mappings,
+                &storage_path,
+                &data_media_root,
+                true,
+                false,
+                Some(&mut is_any_applied),
+            );
+            let _ = is_any_applied;
+        }
+
+        if !excluded_real_paths.is_empty() {
+            let resolved_target_storage =
+                self.resolve_user_path(&self.normalize_path(&self.redirect_target));
+            let redirect_backend = self.to_data_media_backend_path(&resolved_target_storage);
+            if redirect_backend.is_empty() {
+                log::warn!("rules-only exclude skip: redirect target invalid");
+            } else if !self.apply_excluded_real_paths(
+                excluded_real_paths,
+                std::slice::from_ref(&storage_path),
+                &storage_path,
+                &redirect_backend,
+            ) {
+                return false;
+            }
+        }
+
+        if !self.apply_readonly_real_paths(readonly_real_paths, &storage_path) {
+            return false;
+        }
+
+        if !self.apply_denied_real_paths(denied_real_paths, &storage_path) {
+            return false;
+        }
+
+        log::info!("rules-only done");
+        true
+    }
 }

@@ -42,7 +42,7 @@ refresh_uid_map() {
   now_sec=$(now_epoch_seconds)
   last_sec=$(cat "$UID_MAP_LAST_REFRESH_FILE" 2>/dev/null)
   last_sec=${last_sec:-0}
-  if [ "$force_refresh" != "force" ] && [ -f "$SYSTEM_WRITER_UIDS_FILE" ] && [ $((now_sec - last_sec)) -lt 60 ]; then
+  if [ "$force_refresh" != "force" ] && [ -f "$SYSTEM_WRITER_UIDS_FILE" ] && [ -f "$SYSTEM_PACKAGES_FILE" ] && [ $((now_sec - last_sec)) -lt 60 ]; then
     return 0
   fi
 
@@ -66,6 +66,24 @@ refresh_uid_map() {
     echo "$now_sec" > "$UID_MAP_LAST_REFRESH_FILE"
   else
     rm -f "$tmp_uids_file"
+  fi
+
+  tmp_packages_file=$(mktemp "${SYSTEM_PACKAGES_FILE}.tmp.XXXXXX") || return 1
+  {
+    echo "# system packages"
+    cmd package list packages -s 2>/dev/null |
+      sed -n 's/^package:\(.*\)$/\1/p' |
+      sort -u
+  } > "$tmp_packages_file"
+  package_count=$(grep -c '^[^#]' "$tmp_packages_file" 2>/dev/null)
+  if [ "$package_count" -gt 0 ]; then
+    if cmp -s "$tmp_packages_file" "$SYSTEM_PACKAGES_FILE"; then
+      rm -f "$tmp_packages_file"
+    else
+      chmod 644 "$tmp_packages_file" && mv "$tmp_packages_file" "$SYSTEM_PACKAGES_FILE" || return 1
+    fi
+  else
+    rm -f "$tmp_packages_file"
   fi
 }
 
@@ -106,6 +124,7 @@ sync_shared_config_dir() {
   shared_sync_failed=0
   sync_shared_config_file "$CONFIG_DIR/global.json" "$shared_config_dir/global.json" || shared_sync_failed=1
   sync_shared_config_file "$SYSTEM_WRITER_UIDS_FILE" "$shared_config_dir/system_writer_uids.list" || shared_sync_failed=1
+  sync_shared_config_file "$SYSTEM_PACKAGES_FILE" "$shared_config_dir/system_packages.list" || shared_sync_failed=1
 
   for shared_file in "$shared_apps_dir"/*.json; do
     [ -f "$shared_file" ] || continue

@@ -7,6 +7,7 @@ pub struct CompanionMountRequest {
     pub package_name: String,
     pub app_data_dir: String,
     pub redirect_target: String,
+    pub is_sandbox_enabled: bool,
     pub allowed_real_paths: Vec<String>,
     pub excluded_real_paths: Vec<String>,
     pub readonly_real_paths: Vec<String>,
@@ -42,6 +43,10 @@ pub fn parse_companion_mount_request(payload: &str) -> Result<CompanionMountRequ
         .get("mapping_mode_only")
         .and_then(|v| v.as_bool())
         .unwrap_or(false);
+    request.is_sandbox_enabled = value
+        .get("sandbox_enabled")
+        .and_then(|v| v.as_bool())
+        .unwrap_or(true);
 
     request.allowed_real_paths = parse_real_paths(value.get("allowed_real_paths"));
     request.excluded_real_paths = parse_real_paths(value.get("excluded_real_paths"));

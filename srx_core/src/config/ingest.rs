@@ -73,6 +73,7 @@ pub fn parse_app_config(state: &mut SettingsState, package_name: &str, json_cont
 
         let mut user_profile = UserProfile {
             is_enabled: true,
+            is_sandbox_enabled: None,
             allowed_real_paths: Vec::new(),
             excluded_real_paths: Vec::new(),
             readonly_real_paths: Vec::new(),
@@ -84,6 +85,12 @@ pub fn parse_app_config(state: &mut SettingsState, package_name: &str, json_cont
             && let Some(flag) = enabled.as_bool()
         {
             user_profile.is_enabled = flag;
+        }
+
+        if let Some(sandbox) = user_obj.get("sandbox_enabled")
+            && let Some(flag) = sandbox.as_bool()
+        {
+            user_profile.is_sandbox_enabled = Some(flag);
         }
 
         let storage_root = format!("/storage/emulated/{}", user_id);

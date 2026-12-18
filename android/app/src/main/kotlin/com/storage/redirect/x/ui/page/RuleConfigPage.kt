@@ -40,6 +40,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.storage.redirect.x.R
 import com.storage.redirect.x.ui.icon.AppIcons
+import com.storage.redirect.x.data.model.AppRedirectConfig
 import com.storage.redirect.x.data.model.PathValidationResult
 import com.storage.redirect.x.data.model.RealPathRuleMode
 import com.storage.redirect.x.data.model.RedirectConfig
@@ -48,6 +49,7 @@ import com.storage.redirect.x.data.model.StoragePathMapping
 import com.storage.redirect.x.data.repository.ConfigRepository
 import com.storage.redirect.x.data.repository.PathBrowserRepository
 import com.storage.redirect.x.data.repository.SharedUidRepository
+import com.storage.redirect.x.data.service.RootService
 import com.storage.redirect.x.data.repository.TemplateApplyMode
 import com.storage.redirect.x.data.repository.TemplateRepository
 import com.storage.redirect.x.ui.component.PAGE_CONTENT_TOP_PADDING
@@ -114,6 +116,7 @@ fun RuleConfigPage(
     var isLoading by remember { mutableStateOf(true) }
     var config by remember { mutableStateOf(RedirectConfig()) }
     var sharedPackages by remember { mutableStateOf<List<String>>(emptyList()) }
+    var isSystemApp by remember { mutableStateOf(false) }
     var hasModified by remember { mutableStateOf(false) }
     var pendingSaveJob by remember { mutableStateOf<kotlinx.coroutines.Job?>(null) }
     // 保存锁覆盖完整 I/O，旧任务取消后新写入仍须等待旧写入结束。
@@ -164,6 +167,15 @@ fun RuleConfigPage(
         sharedUidRepo.load()
         sharedPackages = sharedUidRepo.getSharedPackages(packageName)
         config = configRepo.loadPackages(userId, listOf(packageName) + sharedPackages)
+        isSystemApp = withContext(Dispatchers.IO) {
+            val result = RootService.runCommand(
+                "pm list packages -s --user $userId",
+                timeoutMillis = 30_000L,
+                isCancellable = true,
+            )
+            result.isSuccess && result.stdout.lineSequence()
+                .any { it.trim() == "package:$packageName" }
+        }
         isLoading = false
         onReady()
     }
@@ -212,6 +224,12 @@ fun RuleConfigPage(
         cloudRuleState.enable(packageName) { rule ->
             saveConfig(CloudRuleDefaults.enable(config, packageName, rule))
         }
+    }
+
+    fun setSandboxEnabled(enabled: Boolean) {
+        val current = config.getAppConfig(packageName)
+            ?: AppRedirectConfig(packageName = packageName, isEnabled = false)
+        saveConfig(config.updateAppConfig(current.copy(isSandboxEnabled = enabled)))
     }
 
     fun clearTemplateSelection() {
@@ -275,6 +293,8 @@ fun RuleConfigPage(
     }
     val pathMappings = appConfig?.pathMappings ?: emptyList()
     val isRedirected = config.redirectApps.contains(packageName)
+    // 系统应用缺省关闭沙盒，显式配置后按配置值显示
+    val isSandboxEnabled = appConfig?.isSandboxEnabled ?: !isSystemApp
 
     val browseStack = rememberPageStack<BrowseTarget>()
     // 选择器打开期间对话框先隐藏，退出转场播完后再按原状态显示，避免弹窗窗口与转场抢帧
@@ -442,6 +462,27 @@ fun RuleConfigPage(
                         item {
                             Spacer(Modifier.height(PAGE_ITEM_GAP))
                             SharedUidCard(sharedPackages)
+                        }
+                    }
+
+                    item {
+                        Spacer(Modifier.height(PAGE_ITEM_GAP))
+                        Card(modifier = Modifier.fillMaxWidth()) {
+                            SwitchPreference(
+                                title = stringResource(R.string.rule_config_sandbox),
+                                summary = if (isSandboxEnabled) {
+                                    stringResource(R.string.rule_config_sandbox_enabled)
+                                } else if (isSystemApp && appConfig?.isSandboxEnabled == null) {
+                                    stringResource(R.string.rule_config_sandbox_disabled) + " · " +
+                                        stringResource(R.string.rule_config_sandbox_system_default)
+                                } else {
+                                    stringResource(R.string.rule_config_sandbox_disabled)
+                                },
+                                checked = isSandboxEnabled,
+                                enabled = !isLoading,
+                                onCheckedChange = ::setSandboxEnabled,
+                                modifier = Modifier.testTag("rule_config_sandbox"),
+                            )
                         }
                     }
 

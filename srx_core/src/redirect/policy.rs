@@ -1,13 +1,14 @@
 // 系统代写与共享 UID 策略
 use crate::platform::module_paths::{
-    MODULE_SYSTEM_WRITER_UIDS_FILE, SHARED_SYSTEM_WRITER_UIDS_FILE,
+    MODULE_SYSTEM_PACKAGES_FILE, MODULE_SYSTEM_WRITER_UIDS_FILE, SHARED_SYSTEM_PACKAGES_FILE,
+    SHARED_SYSTEM_WRITER_UIDS_FILE,
 };
 use crate::platform::paths;
 use once_cell::sync::Lazy;
 use std::collections::{HashMap, HashSet};
 use std::fs::File;
 use std::io::{BufRead, BufReader};
-use std::sync::Mutex;
+use std::sync::{Mutex, RwLock};
 use std::sync::atomic::{AtomicI64, Ordering};
 use std::time::UNIX_EPOCH;
 
@@ -23,6 +24,20 @@ const SYSTEM_WRITER_UID_FILE_CANDIDATES: [&str; 2] = [
     SHARED_SYSTEM_WRITER_UIDS_FILE,
     MODULE_SYSTEM_WRITER_UIDS_FILE,
 ];
+const SYSTEM_PACKAGE_FILE_CANDIDATES: [&str; 2] =
+    [SHARED_SYSTEM_PACKAGES_FILE, MODULE_SYSTEM_PACKAGES_FILE];
+
+#[derive(Default)]
+struct SystemPackageState {
+    packages: HashSet<String>,
+    last_fingerprint: u64,
+}
+
+static SYSTEM_PACKAGES: Lazy<RwLock<SystemPackageState>> = Lazy::new(|| {
+    RwLock::new(load_system_packages(compute_file_fingerprint(
+        &SYSTEM_PACKAGE_FILE_CANDIDATES,
+    )))
+});
 
 #[derive(Default)]
 struct SharedUidState {
@@ -35,7 +50,7 @@ struct SharedUidState {
 
 static NEXT_UID_MISS_REFRESH_MS: AtomicI64 = AtomicI64::new(0);
 static SHARED_UID_STATE: Lazy<Mutex<SharedUidState>> = Lazy::new(|| {
-    let state = load_shared_uid_cache(compute_uid_file_fingerprint());
+    let state = load_shared_uid_cache(compute_file_fingerprint(&SYSTEM_WRITER_UID_FILE_CANDIDATES));
     NEXT_UID_MISS_REFRESH_MS.store(
         paths::monotonic_ms() + UID_MISS_REFRESH_INTERVAL_MS,
         Ordering::Relaxed,
@@ -87,6 +102,7 @@ pub fn get_system_writer_name(_package_name: &str) -> &'static str {
 
 // 显式刷新保持即时检查，安装与配置刷新不受缺失查询的冷却时间影响。
 pub fn refresh_shared_uid_cache() {
+    refresh_system_packages_cache();
     loop {
         let (last_fingerprint, generation) = {
             let state = SHARED_UID_STATE
@@ -94,7 +110,7 @@ pub fn refresh_shared_uid_cache() {
                 .unwrap_or_else(|err| err.into_inner());
             (state.last_fingerprint, state.generation)
         };
-        let fingerprint = compute_uid_file_fingerprint();
+        let fingerprint = compute_file_fingerprint(&SYSTEM_WRITER_UID_FILE_CANDIDATES);
         if fingerprint == last_fingerprint {
             return;
         }
@@ -193,6 +209,51 @@ pub fn is_shared_uid_process(uid: i32) -> bool {
     state.system_writer_shared_uids.contains(&uid)
 }
 
+// 系统应用默认关闭沙盒兜底，包列表由模块脚本在开机与刷新 UID 映射时写出。
+pub fn is_system_package(package_name: &str) -> bool {
+    if package_name.is_empty() {
+        return false;
+    }
+    let state = SYSTEM_PACKAGES
+        .read()
+        .unwrap_or_else(|err| err.into_inner());
+    state.packages.contains(package_name)
+}
+
+fn refresh_system_packages_cache() {
+    let fingerprint = compute_file_fingerprint(&SYSTEM_PACKAGE_FILE_CANDIDATES);
+    let mut state = SYSTEM_PACKAGES
+        .write()
+        .unwrap_or_else(|err| err.into_inner());
+    if state.last_fingerprint != fingerprint {
+        *state = load_system_packages(fingerprint);
+    }
+}
+
+fn load_system_packages(fingerprint: u64) -> SystemPackageState {
+    let file = SYSTEM_PACKAGE_FILE_CANDIDATES
+        .iter()
+        .find_map(|path| File::open(path).ok());
+    let Some(file) = file else {
+        return SystemPackageState {
+            last_fingerprint: fingerprint,
+            ..SystemPackageState::default()
+        };
+    };
+    let mut packages = HashSet::new();
+    for line in BufReader::new(file).lines().map_while(Result::ok) {
+        let name = trim_ascii(&line);
+        if name.is_empty() || name.starts_with('#') {
+            continue;
+        }
+        packages.insert(name.to_string());
+    }
+    SystemPackageState {
+        packages,
+        last_fingerprint: fingerprint,
+    }
+}
+
 fn is_media_provider_candidate(package_name: &str) -> bool {
     package_name == MEDIA_PROVIDER_GOOGLE
         || package_name == MEDIA_PROVIDER_AOSP
@@ -241,9 +302,9 @@ fn is_shared_uid(uid: i32, packages_by_uid: &HashMap<i32, Vec<String>>) -> bool 
         .unwrap_or(false)
 }
 
-// 基于 mtime 与文件大小
-fn compute_uid_file_fingerprint() -> u64 {
-    for (index, path) in SYSTEM_WRITER_UID_FILE_CANDIDATES.iter().enumerate() {
+// 基于首个存在文件的大小与 mtime
+fn compute_file_fingerprint(candidates: &[&str]) -> u64 {
+    for (index, path) in candidates.iter().enumerate() {
         let Ok(meta) = std::fs::metadata(path) else {
             continue;
         };

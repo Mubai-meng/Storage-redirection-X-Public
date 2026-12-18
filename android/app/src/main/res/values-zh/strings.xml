@@ -150,6 +150,10 @@
     <string name="rule_config_enable_redirect">开启重定向</string>
     <string name="rule_config_redirect_enabled">已启用重定向</string>
     <string name="rule_config_redirect_disabled">未启用重定向</string>
+    <string name="rule_config_sandbox">沙盒</string>
+    <string name="rule_config_sandbox_enabled">未命中规则的路径重定向到应用私有沙盒</string>
+    <string name="rule_config_sandbox_disabled">仅执行已配置规则，未命中规则的路径保持原路径</string>
+    <string name="rule_config_sandbox_system_default">系统应用默认关闭</string>
     <string name="rule_config_allowed_paths">允许访问路径</string>
     <string name="rule_config_readonly_paths">只读路径</string>
     <string name="rule_config_denied_paths">不可访问路径</string>

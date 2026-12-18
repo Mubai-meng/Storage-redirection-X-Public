@@ -321,7 +321,7 @@ start_config_event_collector() {
       inotifyd - "$APPS_CONFIG_DIR":wcmdn "$CONFIG_DIR":wcmdn 2>/dev/null |
       while IFS= read -r event_line; do
         case "$event_line" in
-          *".json"|*"system_writer_uids.list") ;;
+          *".json"|*"system_writer_uids.list"|*"system_packages.list") ;;
           *) continue ;;
         esac
 

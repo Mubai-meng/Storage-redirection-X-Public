@@ -50,7 +50,7 @@ fn log_companion_mount_perf(
         return;
     }
     log::info!(
-        "perf companion mount pkg={} pid={} uid={} ok={} allow={} map={} map_only={} wait_ms={} mount_ms={} total_ms={}",
+        "perf companion mount pkg={} pid={} uid={} ok={} allow={} map={} map_only={} sandbox={} wait_ms={} mount_ms={} total_ms={}",
         request.package_name,
         request.pid,
         request.uid,
@@ -58,6 +58,7 @@ fn log_companion_mount_perf(
         request.allowed_real_paths.len(),
         request.path_mappings.len(),
         request.is_mapping_mode_only,
+        request.is_sandbox_enabled,
         wait_ms,
         mount_ms,
         total_ms
@@ -380,6 +381,20 @@ fn handle_child_process(request: &CompanionMountRequest, sock: c_int) -> bool {
     let is_success = if request.is_mapping_mode_only {
         log::info!("map-only mount count={}", request.path_mappings.len());
         mount_mgr.apply_path_mappings_only(&request.path_mappings)
+    } else if !request.is_sandbox_enabled {
+        log::info!(
+            "rules-only mount excl={} ro={} deny={} map={}",
+            request.excluded_real_paths.len(),
+            request.readonly_real_paths.len(),
+            request.denied_real_paths.len(),
+            request.path_mappings.len()
+        );
+        mount_mgr.apply_rules_only(
+            &request.excluded_real_paths,
+            &request.readonly_real_paths,
+            &request.denied_real_paths,
+            &request.path_mappings,
+        )
     } else {
         mount_mgr.apply_sdcard_redirect(
             &request.allowed_real_paths,
@@ -393,10 +408,11 @@ fn handle_child_process(request: &CompanionMountRequest, sock: c_int) -> bool {
     let result = if is_success { 0 } else { -1 };
     if !is_success {
         log::warn!(
-            "child mount failed pid={} pkg={} map_only={}",
+            "child mount failed pid={} pkg={} map_only={} sandbox={}",
             request.pid,
             request.package_name,
-            request.is_mapping_mode_only
+            request.is_mapping_mode_only,
+            request.is_sandbox_enabled
         );
     }
     log::info!(
@@ -419,13 +435,14 @@ fn handle_child_process(request: &CompanionMountRequest, sock: c_int) -> bool {
 // 通过 socketpair 创建子进程执行挂载操作
 fn run_mount_in_forked_child(request: &CompanionMountRequest) -> bool {
     log::info!(
-        "mount prep pid={} uid={} pkg={} allow={} map={} map_only={}",
+        "mount prep pid={} uid={} pkg={} allow={} map={} map_only={} sandbox={}",
         request.pid,
         request.uid,
         request.package_name,
         request.allowed_real_paths.len(),
         request.path_mappings.len(),
-        request.is_mapping_mode_only
+        request.is_mapping_mode_only,
+        request.is_sandbox_enabled
     );
 
     let mut sockets = [0; 2];

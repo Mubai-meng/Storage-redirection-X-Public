@@ -5,6 +5,7 @@ MODDIR=${0%/*}
 LOGS_DIR="$MODDIR/logs"
 CONFIG_DIR="$MODDIR/config"
 SYSTEM_WRITER_UIDS_FILE="$CONFIG_DIR/system_writer_uids.list"
+SYSTEM_PACKAGES_FILE="$CONFIG_DIR/system_packages.list"
 STATS_FILE="$MODDIR/stats"
 BOOT_PENDING_FILE="$MODDIR/.boot_pending"
 BOOT_OK_FILE="$MODDIR/.boot_ok"
@@ -95,6 +96,23 @@ else
   rm -f "$tmp_uids_file"
 fi
 
+# 构建系统应用列表，系统应用默认关闭沙盒兜底。
+tmp_packages_file="${SYSTEM_PACKAGES_FILE}.tmp"
+{
+  echo "# system packages"
+  cmd package list packages -s 2>/dev/null |
+    sed -n 's/^package:\(.*\)$/\1/p' |
+    sort -u
+} > "$tmp_packages_file"
+
+package_count=$(grep -c '^[^#]' "$tmp_packages_file" 2>/dev/null)
+if [ "$package_count" -gt 0 ]; then
+  mv "$tmp_packages_file" "$SYSTEM_PACKAGES_FILE"
+  chmod 644 "$SYSTEM_PACKAGES_FILE"
+else
+  rm -f "$tmp_packages_file"
+fi
+
 # 路径映射字段重命名迁移：current_path/target_path → request_path/final_path
 MAPPING_MIGRATION_MARKER="$MODDIR/.mapping_fields_v1"
 APPS_DIR="$CONFIG_DIR/apps"
@@ -133,6 +151,11 @@ if [ -f "$SYSTEM_WRITER_UIDS_FILE" ]; then
   cp "$SYSTEM_WRITER_UIDS_FILE" "$SHARED_CONFIG_DIR/system_writer_uids.list" 2>/dev/null
   chmod 644 "$SHARED_CONFIG_DIR/system_writer_uids.list" 2>/dev/null
   chcon u:object_r:shell_data_file:s0 "$SHARED_CONFIG_DIR/system_writer_uids.list" 2>/dev/null
+fi
+if [ -f "$SYSTEM_PACKAGES_FILE" ]; then
+  cp "$SYSTEM_PACKAGES_FILE" "$SHARED_CONFIG_DIR/system_packages.list" 2>/dev/null
+  chmod 644 "$SHARED_CONFIG_DIR/system_packages.list" 2>/dev/null
+  chcon u:object_r:shell_data_file:s0 "$SHARED_CONFIG_DIR/system_packages.list" 2>/dev/null
 fi
 if [ -d "$APPS_DIR" ]; then
   for cfg in "$APPS_DIR"/*.json; do

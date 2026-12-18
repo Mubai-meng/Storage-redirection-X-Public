@@ -8,6 +8,7 @@ import com.google.gson.JsonParser
 data class AppRedirectConfig(
     val packageName: String,
     val isEnabled: Boolean = true,
+    val isSandboxEnabled: Boolean? = null,
     val allowedRealPaths: List<String> = emptyList(),
     val pathMappings: List<StoragePathMapping> = emptyList()
 ) {
@@ -17,6 +18,7 @@ data class AppRedirectConfig(
     fun toUserJson(): JsonObject {
         val obj = JsonObject()
         obj.addProperty("enabled", isEnabled)
+        isSandboxEnabled?.let { obj.addProperty("sandbox_enabled", it) }
         if (allowedRealPaths.isNotEmpty()) {
             val arr = JsonArray()
             allowedRealPaths.forEach { arr.add(it) }
@@ -34,6 +36,9 @@ data class AppRedirectConfig(
         // 从用户维度 JSON 解析
         fun fromUserJson(packageName: String, json: JsonObject): AppRedirectConfig {
             val isEnabled = json.get("enabled")?.asBoolean ?: true
+            val isSandboxEnabled = json.get("sandbox_enabled")?.takeIf {
+                it.isJsonPrimitive && it.asJsonPrimitive.isBoolean
+            }?.asBoolean
 
             val allowedRealPaths = json.getAsJsonArray("allowed_real_paths")
                 ?.mapNotNull { it.asString?.trim()?.takeIf { s -> s.isNotEmpty() } }
@@ -54,6 +59,7 @@ data class AppRedirectConfig(
             return AppRedirectConfig(
                 packageName = packageName,
                 isEnabled = isEnabled,
+                isSandboxEnabled = isSandboxEnabled,
                 allowedRealPaths = allowedRealPaths,
                 pathMappings = mappings.sortedBy { it.requestPath },
             )

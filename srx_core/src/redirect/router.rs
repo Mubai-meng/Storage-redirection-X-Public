@@ -44,6 +44,7 @@ struct RouterState {
     user_id: i32,
     storage_root: String,
     redirect_target: String,
+    is_sandbox_enabled: bool,
     allowed_real_paths: Vec<String>,
     excluded_real_paths: Vec<String>,
     denied_real_paths: Vec<String>,
@@ -57,6 +58,7 @@ impl RouterState {
             user_id: 0,
             storage_root: String::new(),
             redirect_target: String::new(),
+            is_sandbox_enabled: true,
             allowed_real_paths: Vec::new(),
             excluded_real_paths: Vec::new(),
             denied_real_paths: Vec::new(),
@@ -117,6 +119,7 @@ impl PathRouter {
         package_name: &str,
         app_uid: i32,
         redirect_target: &str,
+        is_sandbox_enabled: bool,
         allowed_real_paths: &[String],
         excluded_real_paths: &[String],
         denied_real_paths: &[String],
@@ -128,6 +131,7 @@ impl PathRouter {
         state.storage_root = format!("/storage/emulated/{}", state.user_id);
         state.redirect_target =
             paths::resolve_user_path(&paths::normalize(redirect_target), state.user_id);
+        state.is_sandbox_enabled = is_sandbox_enabled;
 
         state.allowed_real_paths =
             normalize_router_real_paths(allowed_real_paths, state.user_id, &state.storage_root);
@@ -177,9 +181,10 @@ impl PathRouter {
             .dedup_by(|a, b| a.request_path == b.request_path);
 
         log::info!(
-            "router cfg pkg={} user={} allow={} excl={} deny={} map={}",
+            "router cfg pkg={} user={} sandbox={} allow={} excl={} deny={} map={}",
             state.current_package,
             state.user_id,
+            state.is_sandbox_enabled,
             state.allowed_real_paths.len(),
             state.excluded_real_paths.len(),
             state.denied_real_paths.len(),
@@ -375,11 +380,15 @@ impl PathRouter {
 
         let redirected =
             generate_redirected_path(&state.storage_root, &state.redirect_target, &resolved);
-        if redirected == resolved {
+        if !state.is_sandbox_enabled || redirected == resolved {
             self.stats.allowed.fetch_add(1, Ordering::Relaxed);
             let decision = RedirectDecision::allow();
             log_router_perf(
-                "same",
+                if state.is_sandbox_enabled {
+                    "same"
+                } else {
+                    "sandbox_off"
+                },
                 original_path,
                 &normalized,
                 &resolved,

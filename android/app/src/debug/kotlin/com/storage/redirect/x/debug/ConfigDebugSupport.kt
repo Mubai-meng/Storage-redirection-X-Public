@@ -50,14 +50,18 @@ internal fun debugMappingPath(raw: String): String {
 }
 
 internal fun parseDebugAppConfig(packageName: String, json: JsonObject, existing: AppRedirectConfig? = null): AppRedirectConfig {
-    require(json.keySet().all { it in setOf("enabled", "allowed_real_paths", "path_mappings") }) {
-        "Config fields: enabled, allowed_real_paths, path_mappings"
+    require(json.keySet().all { it in setOf("enabled", "sandbox_enabled", "allowed_real_paths", "path_mappings") }) {
+        "Config fields: enabled, sandbox_enabled, allowed_real_paths, path_mappings"
     }
     val current = existing ?: AppRedirectConfig(packageName)
     val isEnabled = json.get("enabled")?.let {
         require(it.isJsonPrimitive && it.asJsonPrimitive.isBoolean) { "enabled must be a boolean" }
         it.asBoolean
     } ?: current.isEnabled
+    val isSandboxEnabled = json.get("sandbox_enabled")?.let {
+        require(it.isJsonPrimitive && it.asJsonPrimitive.isBoolean) { "sandbox_enabled must be a boolean" }
+        it.asBoolean
+    } ?: current.isSandboxEnabled
     val allowedPaths = json.get("allowed_real_paths")?.let {
         require(it.isJsonArray) { "allowed_real_paths must be an array" }
         it.asJsonArray.map { path ->
@@ -75,7 +79,12 @@ internal fun parseDebugAppConfig(packageName: String, json: JsonObject, existing
             StoragePathMapping(requestPath, finalPath)
         }
     } ?: current.pathMappings
-    return current.copy(isEnabled = isEnabled, allowedRealPaths = allowedPaths, pathMappings = mappings)
+    return current.copy(
+        isEnabled = isEnabled,
+        isSandboxEnabled = isSandboxEnabled,
+        allowedRealPaths = allowedPaths,
+        pathMappings = mappings,
+    )
 }
 
 internal fun Context.backupDebugText(command: String, fileName: String, content: String): String {

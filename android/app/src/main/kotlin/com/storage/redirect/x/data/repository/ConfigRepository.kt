@@ -100,20 +100,28 @@ class ConfigRepository {
                 return@withContext false
             }
 
-            for (packageName in targetPackages) {
-                val appConfig = config.getAppConfig(packageName)
-                if (appConfig == null) {
-                    Logger.debug("App config missing, skip saving: $packageName")
-                    continue
-                }
-                if (!writeAppConfigFile(appConfig, config.userId)) {
-                    Logger.error("Save app config failed: $packageName")
-                    return@withContext false
+            currentCoroutineContext().ensureActive()
+            // 共享 UID 组的一次修改必须整批落盘，页面退出取消协程时不能只写前几个包。
+            val isSaved = appWriteMutex.withLock {
+                withContext(NonCancellable) batch@{
+                    for (packageName in targetPackages) {
+                        val appConfig = config.getAppConfig(packageName)
+                        if (appConfig == null) {
+                            Logger.debug("App config missing, skip saving: $packageName")
+                            continue
+                        }
+                        if (!writeAppConfigFileLocked(appConfig, config.userId)) {
+                            Logger.error("Save app config failed: $packageName")
+                            return@batch false
+                        }
+                    }
+                    Logger.debug("Partial app configs saved")
+                    RootService.forceStopPackages(targetPackages)
+                    true
                 }
             }
-            Logger.debug("Partial app configs saved")
-            RootService.forceStopPackages(targetPackages)
-            true
+            currentCoroutineContext().ensureActive()
+            isSaved
         }
 
     suspend fun setFuseFixerEnabled(
@@ -323,35 +331,39 @@ class ConfigRepository {
     private suspend fun writeAppConfigFile(config: AppRedirectConfig, userId: Int): Boolean {
         val isSaved = appWriteMutex.withLock {
             currentCoroutineContext().ensureActive()
-            withContext(NonCancellable + Dispatchers.IO) {
-                val path = Paths.appConfigFile(config.packageName)
-                val mergedJson = try {
-                    val existing = RootService.readFile(path)
-                    if (!existing.isNullOrBlank()) {
-                        JsonParser.parseString(existing).asJsonObject
-                    } else {
-                        JsonObject()
-                    }
-                } catch (error: CancellationException) {
-                    throw error
-                } catch (_: Exception) {
-                    JsonObject()
-                }
-
-                mergedJson.remove("package")
-                mergedJson.remove("enabled")
-                mergedJson.remove("allowed_real_paths")
-
-                val usersObj = mergedJson.getAsJsonObject("users") ?: JsonObject()
-                usersObj.add(userId.toString(), config.toUserJson())
-                mergedJson.add("users", usersObj)
-
-                writeAppConfigJson(config.packageName, mergedJson)
-            }
+            withContext(NonCancellable) { writeAppConfigFileLocked(config, userId) }
         }
         currentCoroutineContext().ensureActive()
         return isSaved
     }
+
+    // 调用方持有 appWriteMutex，同一批次内的文件不会被另一次保存交错覆盖
+    private suspend fun writeAppConfigFileLocked(config: AppRedirectConfig, userId: Int): Boolean =
+        withContext(Dispatchers.IO) {
+            val path = Paths.appConfigFile(config.packageName)
+            val mergedJson = try {
+                val existing = RootService.readFile(path)
+                if (!existing.isNullOrBlank()) {
+                    JsonParser.parseString(existing).asJsonObject
+                } else {
+                    JsonObject()
+                }
+            } catch (error: CancellationException) {
+                throw error
+            } catch (_: Exception) {
+                JsonObject()
+            }
+
+            mergedJson.remove("package")
+            mergedJson.remove("enabled")
+            mergedJson.remove("allowed_real_paths")
+
+            val usersObj = mergedJson.getAsJsonObject("users") ?: JsonObject()
+            usersObj.add(userId.toString(), config.toUserJson())
+            mergedJson.add("users", usersObj)
+
+            writeAppConfigJson(config.packageName, mergedJson)
+        }
 
     private suspend fun writeAppConfigJson(packageName: String, json: JsonObject): Boolean {
         val path = Paths.appConfigFile(packageName)

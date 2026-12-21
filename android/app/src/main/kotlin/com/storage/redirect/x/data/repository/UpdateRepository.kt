@@ -22,7 +22,7 @@ class UpdateRepository {
     companion object {
         // GitHub Releases API 地址
         private const val API_URL =
-            "https://api.github.com/repos/Kindness-Kismet/Storage-redirection-X-Public/releases"
+            "https://api.github.com/repos/Mubai-meng/Storage-redirection-X-Public/releases"
         private const val CONNECT_TIMEOUT_MS = 10_000
         private const val READ_TIMEOUT_MS = 10_000
         private const val REQUEST_ACCEPT = "application/vnd.github+json"

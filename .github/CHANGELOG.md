@@ -1,15 +1,39 @@
-- Fix long delays when opening the system file picker with the module enabled
-- Speed up log clearing and report failures accurately
-- Avoid stopping apps again after redirection settings have already been applied
-- Adjust back button spacing and clarify log labels
-- Simplify the time display in file monitor entries
-- Update the Hook engine and dependencies, and fix native runtime compatibility
+- Open rule configuration from a file monitor entry
+- Edit existing rule rows from the configuration pages
+- Record FUSE directory creation in the file monitor
+- Attribute shared UID monitor events to the process that performed the file operation
+- Disable the sandbox by default for system apps and add a per-app sandbox switch
+- Keep monitor history when refreshing and page, search, and refresh records incrementally
+- Exclude file open operations from file monitor events and history
+- Read app private directories from the data/media backend
+- Fix caller app attribution for redirected paths
+- Keep opaque single-file queries such as pending camera outputs visible
+- Filter unavailable local media before paging through the system picker
+- Fix FUSE JNI symbol resolution when conflicting memory mappings are present
+- Make root commands cancellable and time-limited
+- Save shared UID redirection batches atomically when cancelling a switch
+- Speed up config loading, file hooks, media queries, and page startup
+- Limit backup import file size and entry count
+- Reduce release log volume and rotate log files in segments
+- Point in-app update checks and repository links to the new repository
 
 ---
 
-- 修复启用模块后系统文件选择器打开缓慢的问题
-- 加快日志清空速度，准确提示清空失败
-- 避免重定向配置生效后，应用被延迟重复停止
-- 调整返回按钮间距和日志页面文案
-- 简化文件监视记录的时间显示
-- 更新 Hook 引擎及依赖，修复原生运行库兼容问题
+- 支持从文件监视记录直接打开对应规则配置
+- 支持在配置页直接编辑已有规则行
+- 文件监视记录 FUSE 目录创建操作
+- 将共享 UID 的监视事件归属到实际执行文件操作的应用进程
+- 系统应用默认关闭沙箱，并在规则页提供单应用沙箱开关
+- 刷新时保留文件监视历史，并支持增量分页、搜索和刷新记录
+- 文件监视事件和历史不再记录文件打开操作
+- 从 data/media 后端读取应用私有目录
+- 修复重定向路径的调用方应用归属问题
+- 保持不透明单文件查询（如相机待写入文件）可见
+- 在系统文件选择器分页前过滤不可用的本地媒体
+- 修复存在冲突内存映射时的 FUSE JNI 符号解析
+- 支持取消并限制 Root 命令时长
+- 取消切换时以原子方式保存共享 UID 重定向批次
+- 提升配置加载、文件 Hook、媒体查询和页面启动速度
+- 限制备份导入的文件大小与条目数量
+- 降低正式版日志量并按分片轮转日志文件
+- 将应用内更新检查与仓库链接指向新仓库

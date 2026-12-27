@@ -34,6 +34,7 @@ data class SystemUser(
 // Root 命令执行服务（直接调用 su，无需 MethodChannel）
 // 无状态单例，避免各页面重复创建实例
 object RootService {
+    @Volatile private var cachedSystemUsers: List<SystemUser>? = null
 
     suspend fun isRootAvailable(): Boolean {
         val available = runCommand("id", timeoutMillis = 30_000, isCancellable = true).isSuccess
@@ -173,27 +174,34 @@ object RootService {
         return result.isSuccess
     }
 
-    suspend fun getSystemUsers(): List<SystemUser> {
-        val result = runCommand("ls -1 /data/system/users/ 2>/dev/null", timeoutMillis = 30_000, isCancellable = true)
+    suspend fun getSystemUsers(forceReload: Boolean = false): List<SystemUser> {
+        if (!forceReload) cachedSystemUsers?.let { return it }
+
+        val script = "for dir in /data/system/users/*/; do " +
+            "id=\${dir%/}; id=\${id##*/}; " +
+            "case \"\$id\" in ''|*[!0-9]*) continue;; esac; " +
+            "name=\$(getprop \"persist.sys.user.\$id.name\"); " +
+            "echo \"\$id|\$name\"; done"
+        val result = runCommand(script, timeoutMillis = 30_000, isCancellable = true)
         if (!result.isSuccess || result.stdout.isBlank()) {
             Logger.warn("Get user list failed, fallback to Owner")
             return listOf(SystemUser(0, DEFAULT_USER_NAMES[0] ?: "Owner"))
         }
 
-        val users = result.stdout.trim().lines().mapNotNull { line ->
-            val userId = line.trim().toIntOrNull() ?: return@mapNotNull null
+        val users = result.stdout.lineSequence().mapNotNull { line ->
+            val separator = line.indexOf('|')
+            if (separator <= 0) return@mapNotNull null
+            val userId = line.substring(0, separator).trim().toIntOrNull() ?: return@mapNotNull null
             if (userId < 0) return@mapNotNull null
-
-            val nameResult = runCommand("getprop 'persist.sys.user.$userId.name'", timeoutMillis = 30_000, isCancellable = true)
-            val name = if (nameResult.isSuccess && nameResult.stdout.trim().isNotEmpty()) {
-                nameResult.stdout.trim()
-            } else {
+            val name = line.substring(separator + 1).trim().ifEmpty {
                 DEFAULT_USER_NAMES[userId] ?: "User $userId"
             }
             SystemUser(userId, name)
-        }.sortedBy { it.id }
+        }.sortedBy { it.id }.toList()
 
-        return users.ifEmpty { listOf(SystemUser(0, DEFAULT_USER_NAMES[0] ?: "Owner")) }
+        val resolved = users.ifEmpty { listOf(SystemUser(0, DEFAULT_USER_NAMES[0] ?: "Owner")) }
+        cachedSystemUsers = resolved
+        return resolved
     }
 
     // 用户名默认值在 UI 层通过 strings.xml 覆盖显示，此处仅作 fallback

@@ -10,10 +10,14 @@ import androidx.activity.enableEdgeToEdge
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import androidx.lifecycle.lifecycleScope
 import com.storage.redirect.x.data.cache.DeviceInfoCache
 import com.storage.redirect.x.data.cache.HomeDataCache
+import com.storage.redirect.x.data.cache.InstalledAppsCache
 import com.storage.redirect.x.data.cache.PreferenceKeys
 import com.storage.redirect.x.util.BackupRestoreNotifier
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
 import java.util.Locale
 
 class MainActivity : ComponentActivity() {
@@ -46,6 +50,9 @@ class MainActivity : ComponentActivity() {
         DeviceInfoCache.restoreFromPrefs()
         HomeDataCache.restoreFromPrefs()
         BackupRestoreNotifier.ensureChannel(this)
+        lifecycleScope.launch(Dispatchers.IO) {
+            InstalledAppsCache.preload(applicationContext.packageManager)
+        }
 
         setContent {
             App(

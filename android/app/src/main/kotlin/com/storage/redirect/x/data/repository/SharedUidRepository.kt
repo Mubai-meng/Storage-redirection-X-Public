@@ -11,10 +11,11 @@ class SharedUidRepository {
 
     // 缓存：包名 -> UID
     private var packageToUid: Map<String, Int> = emptyMap()
+    private var isLoaded = false
 
     // 加载共享 UID 映射
-    suspend fun load(): Boolean {
-        if (!RootService.isRootAvailable()) return false
+    suspend fun load(forceReload: Boolean = false): Boolean {
+        if (isLoaded && !forceReload) return true
 
         val result = RootService.runCommand(
             "cat ${Paths.SYSTEM_WRITER_UIDS_FILE} 2>/dev/null", timeoutMillis = 30_000, isCancellable = true,
@@ -42,7 +43,7 @@ class SharedUidRepository {
         uidToPackages = uidMap.filter { it.value.size >= 2 }
             .mapValues { it.value.sorted() }
         packageToUid = pkgMap
-
+        isLoaded = true
         return true
     }
 

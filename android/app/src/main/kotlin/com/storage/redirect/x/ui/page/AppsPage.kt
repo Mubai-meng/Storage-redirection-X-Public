@@ -237,30 +237,42 @@ fun AppsPage(
         )
     }
 
+    suspend fun loadAppsForUser(userId: Int, forceReload: Boolean): List<AppInfo> {
+        if (userId == currentAndroidUserId) {
+            return InstalledAppsCache.getSnapshot(context.packageManager, forceReload)
+                .apps(context.packageManager)
+                .filterNot { it.packageName == context.packageName }
+        }
+        val cached = appsByUser[userId]
+        if (!forceReload && cached != null) return cached
+        return listAppsForUser(userId, context.packageName)
+    }
+
     suspend fun loadApps(generation: Int, forceReload: Boolean) = scanMutex.withLock {
         val startedAt = android.os.SystemClock.elapsedRealtime()
         val requestedUserId = systemUsers[currentUserIndex].id
         coroutineScope {
-            val usersDeferred = async(Dispatchers.IO) { RootService.getSystemUsers() }
-            val sharedUidDeferred = async(Dispatchers.IO) { sharedUidRepo.load() }
+            val usersDeferred = async(Dispatchers.IO) { RootService.getSystemUsers(forceReload) }
+            val sharedUidDeferred = async(Dispatchers.IO) { sharedUidRepo.load(forceReload) }
+            val configDeferred = async { configRepo.load(requestedUserId) }
+            val templatesDeferred = async { templateRepo.loadTemplates() }
+            val appsDeferred = async(Dispatchers.IO) { loadAppsForUser(requestedUserId, forceReload) }
+
             val loadedUsers = usersDeferred.await()
             val userIndex = loadedUsers.indexOfFirst { it.id == requestedUserId }.takeIf { it >= 0 } ?: 0
             val targetUserId = loadedUsers[userIndex].id
-            val configDeferred = async { configRepo.load(targetUserId) }
-            val templatesDeferred = async { templateRepo.loadTemplates() }
-            val appsDeferred = async(Dispatchers.IO) {
-                if (targetUserId == currentAndroidUserId) {
-                    InstalledAppsCache.getSnapshot(context.packageManager, forceReload)
-                        .apps(context.packageManager)
-                        .filterNot { it.packageName == context.packageName }
-                } else {
-                    val cached = appsByUser[targetUserId]
-                    if (!forceReload && cached != null) cached
-                    else listAppsForUser(targetUserId, context.packageName)
-                }
+            val loadedApps = if (targetUserId == requestedUserId) {
+                appsDeferred.await()
+            } else {
+                appsDeferred.cancel()
+                loadAppsForUser(targetUserId, forceReload)
             }
-            val loadedApps = appsDeferred.await()
-            val loadedConfig = configDeferred.await()
+            val loadedConfig = if (targetUserId == requestedUserId) {
+                configDeferred.await()
+            } else {
+                configDeferred.cancel()
+                configRepo.load(targetUserId)
+            }
             val loadedTemplates = templatesDeferred.await()
             sharedUidDeferred.await()
             currentCoroutineContext().ensureActive()

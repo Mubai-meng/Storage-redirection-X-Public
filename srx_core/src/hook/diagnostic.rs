@@ -88,6 +88,7 @@ pub fn log_diag_redirect_decision(
 
     let action_text = match redirect_result.action {
         RedirectAction::Redirect => "redirect",
+        RedirectAction::Deny => "deny",
         RedirectAction::Allow => "allow",
     };
     let target_path = if redirect_result.new_path.is_empty() {

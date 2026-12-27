@@ -1,6 +1,6 @@
 use super::super::{caller, diagnostic, path as path_utils, runtime, util::c_str_to_string};
 use crate::redirect::{RedirectAction, RedirectDecision, process_redirect_path};
-use libc::{O_CREAT, O_WRONLY, c_char, c_int, c_void};
+use libc::{EACCES, O_CREAT, O_WRONLY, c_char, c_int, c_void};
 use std::ffi::CString;
 
 pub unsafe extern "C" fn hooked_rename(oldpath: *const c_char, newpath: *const c_char) -> c_int {
@@ -53,6 +53,10 @@ pub unsafe extern "C" fn hooked_rename(oldpath: *const c_char, newpath: *const c
             }
             if is_new_storage {
                 new_redirect = process_redirect_path(hub, &new_text);
+            }
+            if old_redirect.is_denied() || new_redirect.is_denied() {
+                unsafe { *libc::__errno() = EACCES };
+                return -1;
             }
 
             let final_old = if old_redirect.is_redirect() {
@@ -186,6 +190,10 @@ pub unsafe extern "C" fn hooked_renameat2(
             }
             if is_new_storage {
                 new_redirect = process_redirect_path(hub, &new_text);
+            }
+            if old_redirect.is_denied() || new_redirect.is_denied() {
+                unsafe { *libc::__errno() = EACCES };
+                return -1;
             }
 
             let final_old = if old_redirect.is_redirect() {

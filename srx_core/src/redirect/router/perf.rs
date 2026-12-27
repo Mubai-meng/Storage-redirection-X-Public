@@ -1,5 +1,5 @@
 // 路由决策的慢日志输出与采样步进
-use super::RedirectDecision;
+use super::{RedirectAction, RedirectDecision};
 use crate::platform::paths;
 
 const ROUTER_SLOW_MS: i64 = 5;
@@ -33,10 +33,10 @@ pub(super) fn log_router_perf(
     log::info!(
         "perf router exit={} action={} map={} allow={} excl={} path={} normalized={} resolved={} to={} normalize_ms={} lock_ms={} map_ms={} allow_ms={} total_ms={}",
         exit_reason,
-        if decision.is_redirect() {
-            "redirect"
-        } else {
-            "allow"
+        match decision.action {
+            RedirectAction::Redirect => "redirect",
+            RedirectAction::Deny => "deny",
+            RedirectAction::Allow => "allow",
         },
         map_count,
         allow_count,

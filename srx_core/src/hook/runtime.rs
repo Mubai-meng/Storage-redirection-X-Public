@@ -2,7 +2,7 @@ use super::stats::InterceptHub;
 use super::{caller, context, diagnostic, monitor, path as path_utils};
 use crate::platform::{fs, paths};
 use crate::redirect::{policy, process_redirect_path, record_redirect_hit};
-use libc::{AT_FDCWD, c_char, c_void, mode_t};
+use libc::{AT_FDCWD, EACCES, c_char, c_void, mode_t};
 use std::ffi::CString;
 use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -158,11 +158,12 @@ pub fn ensure_redirect_parent_dirs(path: &str, mode: mode_t) {
     }
 }
 
-// 解析路径参数并在命中重定向时替换后调用原函数
+// 解析路径参数并在命中重定向时替换后调用原函数，不可访问路径直接返回调用方指定的失败值
 pub fn with_redirected_path<F, R>(
     hub: &InterceptHub,
     op_name: &str,
     pathname: *const c_char,
+    denied_result: R,
     call_original: F,
 ) -> R
 where
@@ -190,6 +191,10 @@ where
     let redirect_result = process_redirect_path(hub, &path_text);
     diagnostic::log_diag_redirect_decision(hub, op_name, &path_text, &redirect_result);
 
+    if redirect_result.is_denied() {
+        unsafe { *libc::__errno() = EACCES };
+        return denied_result;
+    }
     if redirect_result.is_redirect() {
         record_redirect_hit(hub, op_name, &path_text, &redirect_result.new_path);
         if let Ok(c_path) = CString::new(redirect_result.new_path) {

@@ -291,9 +291,15 @@ public final class FileMonitorHooks extends Hooker {
   private Object dirAccessCallback(Object[] args) throws Throwable {
     if (args.length <= 3 || (Integer) args[3] != CREATE_DIRECTORY_REQUEST)
       return callBackup(args);
+    String path = (String) args[1];
+    int uid = (Integer) args[2];
+    if (Hooker.accessMode(path, uid, true) == 2) {
+      emit(uid, path, "mkdir", 13);
+      return 13;
+    }
     Object result = callBackup(args);
     if (result instanceof Integer && (Integer) result == 0)
-      emit((Integer) args[2], (String) args[1], "mkdir", 0);
+      emit(uid, path, "mkdir", 0);
     return result;
   }
 

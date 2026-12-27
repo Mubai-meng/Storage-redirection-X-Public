@@ -353,7 +353,7 @@ impl<'a> WriterFlow<'a> {
             &self.effective_caller_package,
             self.effective_caller_uid,
         ) {
-            // 不可访问目录不重定向，保持真实路径交给挂载层拒绝
+            // 不可访问目录由挂载层或文件 Hook 拒绝
             writer::CallerRealPathMatch::Denied => {
                 log::debug!(
                     "writer: deny hit caller={} uid={} path={}",
@@ -362,7 +362,7 @@ impl<'a> WriterFlow<'a> {
                     self.resolved_path
                 );
                 let decision = RedirectDecision {
-                    action: RedirectAction::Allow,
+                    action: RedirectAction::Deny,
                     new_path: String::new(),
                 };
                 return Some(self.finish("denied", decision, true));

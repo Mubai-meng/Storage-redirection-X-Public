@@ -18,6 +18,7 @@ const REDIRECT_LOG_STEP: u64 = 4096;
 pub enum RedirectAction {
     Allow,
     Redirect,
+    Deny,
 }
 
 #[derive(Clone)]
@@ -34,8 +35,19 @@ impl RedirectDecision {
         }
     }
 
+    fn deny() -> Self {
+        Self {
+            action: RedirectAction::Deny,
+            new_path: String::new(),
+        }
+    }
+
     pub fn is_redirect(&self) -> bool {
         matches!(self.action, RedirectAction::Redirect)
+    }
+
+    pub fn is_denied(&self) -> bool {
+        matches!(self.action, RedirectAction::Deny)
     }
 }
 
@@ -272,10 +284,9 @@ impl PathRouter {
         let allow_count = state.allowed_real_paths.len();
         let excl_count = state.excluded_real_paths.len();
 
-        // 不可访问优先于映射与允许规则，保持真实路径交给挂载层拒绝
+        // 不可访问优先于映射与允许规则，由挂载层或文件 Hook 拒绝
         if matches_real_path(&state.denied_real_paths, &resolved, &state.storage_root) {
-            self.stats.allowed.fetch_add(1, Ordering::Relaxed);
-            let decision = RedirectDecision::allow();
+            let decision = RedirectDecision::deny();
             log_router_perf(
                 "denied",
                 original_path,

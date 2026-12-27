@@ -3,7 +3,7 @@ mod writer_flow;
 mod writer_perf;
 
 use super::policy;
-use super::router::{PathRouter, RedirectDecision};
+use super::router::{PathRouter, RedirectAction, RedirectDecision};
 use crate::hook::stats::InterceptHub;
 use crate::platform::paths;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -89,9 +89,9 @@ fn should_log_redirect_perf(total_ms: i64) -> bool {
 }
 
 pub(super) fn redirect_action_text(decision: &RedirectDecision) -> &'static str {
-    if decision.is_redirect() {
-        "redirect"
-    } else {
-        "allow"
+    match decision.action {
+        RedirectAction::Redirect => "redirect",
+        RedirectAction::Deny => "deny",
+        RedirectAction::Allow => "allow",
     }
 }

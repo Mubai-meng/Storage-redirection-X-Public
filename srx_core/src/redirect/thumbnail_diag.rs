@@ -133,5 +133,6 @@ fn action_text(decision: &RedirectDecision) -> &'static str {
     match decision.action {
         RedirectAction::Allow => "allow",
         RedirectAction::Redirect => "redirect",
+        RedirectAction::Deny => "deny",
     }
 }

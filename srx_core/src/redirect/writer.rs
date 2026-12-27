@@ -15,7 +15,7 @@ pub enum CallerRealPathMatch {
     Excluded,
     // 只读目录：代写的写入落沙盒，读取仍走真实路径
     ReadOnly,
-    // 不可访问目录：保持真实路径，由挂载层的空目录拒绝访问
+    // 不可访问目录：由挂载层的空目录或文件 Hook 拒绝访问
     Denied,
     Allowed,
 }

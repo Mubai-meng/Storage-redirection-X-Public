@@ -6,7 +6,7 @@ use super::super::stats::InterceptHub;
 use super::super::util::c_str_to_string;
 use crate::logging::should_log_sample;
 use crate::redirect::{policy, process_redirect_path, record_redirect_hit};
-use libc::{AT_FDCWD, c_char, c_int, c_void, mode_t};
+use libc::{AT_FDCWD, EACCES, c_char, c_int, c_void, mode_t};
 use std::borrow::Cow;
 use std::ffi::CString;
 use std::sync::atomic::AtomicU64;
@@ -169,6 +169,10 @@ pub unsafe extern "C" fn hooked_open(pathname: *const c_char, flags: c_int, mode
             if should_redirect {
                 let redirect_result = process_redirect_path(hub, &path_text);
                 diagnostic::log_diag_redirect_decision(hub, "open", &path_text, &redirect_result);
+                if redirect_result.is_denied() {
+                    unsafe { *libc::__errno() = EACCES };
+                    return -1;
+                }
                 if redirect_result.is_redirect() {
                     let new_path = redirect_result.new_path;
                     record_redirect_hit(hub, "open", &path_text, &new_path);
@@ -331,6 +335,10 @@ where
             path_for_decision.as_ref(),
             &redirect_result,
         );
+        if redirect_result.is_denied() {
+            unsafe { *libc::__errno() = EACCES };
+            return -1;
+        }
         if redirect_result.is_redirect() {
             let new_path = redirect_result.new_path;
             record_redirect_hit(hub, op_name, path_for_decision.as_ref(), &new_path);
@@ -452,6 +460,10 @@ pub unsafe extern "C" fn hooked_creat(pathname: *const c_char, mode: mode_t) -> 
 
             let mut final_path: Cow<'_, str> = Cow::Borrowed(path_text.as_str());
             let redirect_result = process_redirect_path(hub, &path_text);
+            if redirect_result.is_denied() {
+                unsafe { *libc::__errno() = EACCES };
+                return -1;
+            }
             if redirect_result.is_redirect() {
                 final_path = Cow::Owned(redirect_result.new_path);
             }

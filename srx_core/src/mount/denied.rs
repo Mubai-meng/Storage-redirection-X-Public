@@ -12,14 +12,10 @@ impl MountPlanner {
     ) -> bool {
         let denied_paths = self.expand_storage_view_rules(denied_rules, storage_path, "denied");
         for denied in reduce_real_path_rules(denied_paths) {
-            // 目录不存在时建空占位，避免应用在真实存储中创建同名目录
+            // 不存在的路径不能挂载，交给文件 Hook 拒绝创建；不再生成真实占位目录
             if !fs::is_directory(&denied) {
-                if !fs::create_directory(&denied, -1) {
-                    // 已存在的普通文件或不可创建路径无法做空覆盖，跳过以免整个挂载失败
-                    log::warn!("denied target not a directory, skip: {}", denied);
-                    continue;
-                }
-                log::info!("denied placeholder created {}", denied);
+                log::debug!("denied target missing, hook deny only: {}", denied);
+                continue;
             }
             if !self.apply_denied_aliases(&denied) {
                 return false;

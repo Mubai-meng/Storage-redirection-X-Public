@@ -4,7 +4,7 @@ use crate::hook::runtime;
 use crate::hook::stats::InterceptHub;
 use crate::hook::util::c_str_to_string;
 use crate::redirect::{process_redirect_path, record_redirect_hit};
-use libc::{c_char, c_int, c_void, mode_t};
+use libc::{EACCES, c_char, c_int, c_void, mode_t};
 use std::ffi::CString;
 
 // FuseDaemon 通过 mknod 创建文件节点，必须 hook
@@ -120,6 +120,10 @@ where
     let redirect_result = process_redirect_path(hub, &path_text);
     diagnostic::log_diag_redirect_decision(hub, op_name, &path_text, &redirect_result);
 
+    if redirect_result.is_denied() {
+        unsafe { *libc::__errno() = EACCES };
+        return -1;
+    }
     if redirect_result.is_redirect() {
         record_redirect_hit(hub, op_name, &path_text, &redirect_result.new_path);
         runtime::ensure_redirect_parent_dirs(&redirect_result.new_path, mode);

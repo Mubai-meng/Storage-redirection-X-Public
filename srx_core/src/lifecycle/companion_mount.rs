@@ -50,7 +50,7 @@ fn log_companion_mount_perf(
         return;
     }
     log::info!(
-        "perf companion mount pkg={} pid={} uid={} ok={} allow={} map={} map_only={} sandbox={} wait_ms={} mount_ms={} total_ms={}",
+        "perf companion mount pkg={} pid={} uid={} ok={} allow={} map={} map_only={} sandbox={} sandbox_default={} sandbox_paths={} wait_ms={} mount_ms={} total_ms={}",
         request.package_name,
         request.pid,
         request.uid,
@@ -59,6 +59,8 @@ fn log_companion_mount_perf(
         request.path_mappings.len(),
         request.is_mapping_mode_only,
         request.is_sandbox_enabled,
+        request.is_sandbox_default_enabled,
+        request.sandbox_paths.len(),
         wait_ms,
         mount_ms,
         total_ms
@@ -390,6 +392,22 @@ fn handle_child_process(request: &CompanionMountRequest, sock: c_int) -> bool {
             request.path_mappings.len()
         );
         mount_mgr.apply_rules_only(
+            &request.excluded_real_paths,
+            &request.readonly_real_paths,
+            &request.denied_real_paths,
+            &request.path_mappings,
+        )
+    } else if !request.is_sandbox_default_enabled {
+        log::info!(
+            "custom sandbox mount paths={} excl={} ro={} deny={} map={}",
+            request.sandbox_paths.len(),
+            request.excluded_real_paths.len(),
+            request.readonly_real_paths.len(),
+            request.denied_real_paths.len(),
+            request.path_mappings.len()
+        );
+        mount_mgr.apply_custom_sandbox(
+            &request.sandbox_paths,
             &request.excluded_real_paths,
             &request.readonly_real_paths,
             &request.denied_real_paths,

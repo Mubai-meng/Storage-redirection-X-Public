@@ -135,6 +135,12 @@ fun RuleConfigPage(
     var dialogPathInput by remember { mutableStateOf("") }
     var pathDialogErrorResId by remember { mutableStateOf<Int?>(null) }
 
+    // 沙盒路径编辑弹窗状态
+    val showSandboxPathDialog = remember { mutableStateOf(false) }
+    var editingSandboxPathIndex by remember { mutableStateOf<Int?>(null) }
+    var dialogSandboxPathInput by remember { mutableStateOf("") }
+    var sandboxPathDialogErrorResId by remember { mutableStateOf<Int?>(null) }
+
     // 点击规则行时按当前配置预填编辑弹窗，模式保持不变
     val openPathEditor = { index: Int ->
         val path = config.getAppConfig(packageName)?.allowedRealPaths?.getOrNull(index)
@@ -143,6 +149,16 @@ fun RuleConfigPage(
             dialogPathInput = path.drop(RealPathRuleMode.of(path).prefix.length)
             pathDialogErrorResId = null
             showPathEditDialog.value = true
+        }
+    }
+
+    val openSandboxPathEditor = { index: Int ->
+        val path = config.getAppConfig(packageName)?.sandboxPaths?.getOrNull(index)
+        if (path != null) {
+            editingSandboxPathIndex = index
+            dialogSandboxPathInput = path
+            sandboxPathDialogErrorResId = null
+            showSandboxPathDialog.value = true
         }
     }
 
@@ -232,6 +248,12 @@ fun RuleConfigPage(
         saveConfig(config.updateAppConfig(current.copy(isSandboxEnabled = enabled)))
     }
 
+    fun setSandboxDefaultEnabled(enabled: Boolean) {
+        val current = config.getAppConfig(packageName)
+            ?: AppRedirectConfig(packageName = packageName, isEnabled = false)
+        saveConfig(config.updateAppConfig(current.copy(isSandboxDefaultEnabled = enabled)))
+    }
+
     fun clearTemplateSelection() {
         showTemplatePicker.value = false
         showApplyModeDialog.value = false
@@ -292,9 +314,11 @@ fun RuleConfigPage(
         allowedPaths.withIndex().filter { (_, path) -> RealPathRuleMode.of(path) == RealPathRuleMode.Denied }
     }
     val pathMappings = appConfig?.pathMappings ?: emptyList()
+    val sandboxPaths = appConfig?.sandboxPaths ?: emptyList()
     val isRedirected = config.redirectApps.contains(packageName)
     // 系统应用缺省关闭沙盒，显式配置后按配置值显示
     val isSandboxEnabled = appConfig?.isSandboxEnabled ?: !isSystemApp
+    val isSandboxDefaultEnabled = appConfig?.isSandboxDefaultEnabled ?: true
 
     val browseStack = rememberPageStack<BrowseTarget>()
     // 选择器打开期间对话框先隐藏，退出转场播完后再按原状态显示，避免弹窗窗口与转场抢帧
@@ -332,7 +356,7 @@ fun RuleConfigPage(
                 userId = userId,
                 packageName = if (target == BrowseTarget.MappingCurrentPath) packageName else null,
                 multiSelect = target.isPathRule,
-                allowExclude = target.isPathRule,
+                allowExclude = target.allowsExclude,
                 initialRuleMode = target.initialRuleMode,
                 onBack = onBrowserBack,
                 // 允许路径只走多选，单选结果只来自映射路径
@@ -347,14 +371,22 @@ fun RuleConfigPage(
                     onBrowserBack()
                 },
                 onPathsSelect = { paths ->
+                    val isSandboxPath = target == BrowseTarget.SandboxPath
                     val validPaths = paths.mapNotNull { raw ->
-                        val validation = RedirectConfig.validateRealPathRule(raw)
+                        val validation = if (isSandboxPath) {
+                            RedirectConfig.validateSandboxPath(raw)
+                        } else {
+                            RedirectConfig.validateRealPathRule(raw)
+                        }
                         if (validation is PathValidationResult.Valid) validation.normalized else null
                     }
                     if (validPaths.isEmpty()) {
                         Toast.makeText(context, R.string.rule_config_browser_invalid_path, Toast.LENGTH_SHORT).show()
                     } else {
-                        saveConfig(config.addAllowedRealPaths(packageName, validPaths))
+                        saveConfig(
+                            if (isSandboxPath) config.addSandboxPaths(packageName, validPaths)
+                            else config.addAllowedRealPaths(packageName, validPaths)
+                        )
                         if (validPaths.size < paths.size) {
                             Toast.makeText(context, R.string.rule_config_paths_partially_invalid, Toast.LENGTH_SHORT).show()
                         }
@@ -470,20 +502,54 @@ fun RuleConfigPage(
                         Card(modifier = Modifier.fillMaxWidth()) {
                             SwitchPreference(
                                 title = stringResource(R.string.rule_config_sandbox),
-                                summary = if (isSandboxEnabled) {
-                                    stringResource(R.string.rule_config_sandbox_enabled)
-                                } else if (isSystemApp && appConfig?.isSandboxEnabled == null) {
-                                    stringResource(R.string.rule_config_sandbox_disabled) + " · " +
-                                        stringResource(R.string.rule_config_sandbox_system_default)
-                                } else {
-                                    stringResource(R.string.rule_config_sandbox_disabled)
+                                summary = when {
+                                    isSandboxEnabled && isSandboxDefaultEnabled ->
+                                        stringResource(R.string.rule_config_sandbox_enabled)
+                                    isSandboxEnabled -> stringResource(R.string.rule_config_sandbox_custom)
+                                    isSystemApp && appConfig?.isSandboxEnabled == null ->
+                                        stringResource(R.string.rule_config_sandbox_disabled) + " · " +
+                                            stringResource(R.string.rule_config_sandbox_system_default)
+                                    else -> stringResource(R.string.rule_config_sandbox_disabled)
                                 },
                                 checked = isSandboxEnabled,
                                 enabled = !isLoading,
                                 onCheckedChange = ::setSandboxEnabled,
                                 modifier = Modifier.testTag("rule_config_sandbox"),
                             )
+                            if (isSandboxEnabled) {
+                                SwitchPreference(
+                                    title = stringResource(R.string.rule_config_sandbox_default_rule),
+                                    summary = if (isSandboxDefaultEnabled) {
+                                        stringResource(R.string.rule_config_sandbox_default_rule_enabled)
+                                    } else {
+                                        stringResource(R.string.rule_config_sandbox_default_rule_disabled)
+                                    },
+                                    checked = isSandboxDefaultEnabled,
+                                    enabled = !isLoading,
+                                    onCheckedChange = ::setSandboxDefaultEnabled,
+                                    modifier = Modifier.testTag("rule_config_sandbox_default_rule"),
+                                )
+                            }
                         }
+                    }
+
+                    // 默认规则关闭后仅将设置过的沙盒路径重定向到应用私有沙盒
+                    if (isSandboxEnabled && !isSandboxDefaultEnabled) {
+                        rulePathSection(
+                            titleResId = R.string.rule_config_sandbox_paths,
+                            count = sandboxPaths.size,
+                            paths = sandboxPaths.withIndex().toList(),
+                            emptyTextResId = R.string.rule_config_no_sandbox_paths,
+                            addTextResId = R.string.rule_config_add_sandbox_path,
+                            addTestTag = "rule_config_add_sandbox_path",
+                            itemTagPrefix = "rule_config_sandbox_path",
+                            onAdd = { browseStack.push(BrowseTarget.SandboxPath) },
+                            onEdit = openSandboxPathEditor,
+                            onDelete = { index ->
+                                deleteTarget = DeleteTarget.SandboxPath(index)
+                                showDeleteDialog.value = true
+                            },
+                        )
                     }
 
                     item {
@@ -631,6 +697,53 @@ fun RuleConfigPage(
                 pathDialogErrorResId = null
                 scope.launch {
                     saveConfig(config.updateAllowedRealPath(packageName, targetIndex, validation.normalized))
+                }
+                true
+            }
+        )
+    }
+
+    // 沙盒路径编辑弹窗
+    WindowDialog(
+        show = showSandboxPathDialog.value,
+        title = stringResource(R.string.rule_config_edit_path),
+        onDismissRequest = {
+            sandboxPathDialogErrorResId = null
+            showSandboxPathDialog.value = false
+        }
+    ) {
+        RulePathField(
+            value = dialogSandboxPathInput,
+            onValueChange = {
+                dialogSandboxPathInput = it
+                sandboxPathDialogErrorResId = null
+            },
+            label = stringResource(R.string.rule_config_path_label),
+        )
+        sandboxPathDialogErrorResId?.let { errorResId ->
+            Spacer(Modifier.height(RULE_CONFIG_DIALOG_FIELD_SPACING))
+            Text(
+                text = stringResource(errorResId),
+                color = MiuixTheme.colorScheme.error,
+                style = MiuixTheme.textStyles.body2
+            )
+        }
+        Spacer(Modifier.height(RULE_CONFIG_DIALOG_BOTTOM_SPACING))
+        DialogButtonRow(
+            show = showSandboxPathDialog,
+            confirmText = stringResource(R.string.common_save),
+            onConfirm = {
+                val targetIndex = editingSandboxPathIndex ?: return@DialogButtonRow false
+                val appConfig = config.getAppConfig(packageName) ?: return@DialogButtonRow false
+                if (targetIndex >= appConfig.sandboxPaths.size) return@DialogButtonRow false
+                val validation = RedirectConfig.validateSandboxPath(dialogSandboxPathInput)
+                if (validation !is PathValidationResult.Valid) {
+                    sandboxPathDialogErrorResId = resolvePathValidationErrorResId(validation)
+                    return@DialogButtonRow false
+                }
+                sandboxPathDialogErrorResId = null
+                scope.launch {
+                    saveConfig(config.updateSandboxPath(packageName, targetIndex, validation.normalized))
                 }
                 true
             }
@@ -871,7 +984,7 @@ fun RuleConfigPage(
     }
 
     // 删除确认弹窗（合并路径/映射）
-    val isDeletePath = deleteTarget is DeleteTarget.Path
+    val isDeletePath = deleteTarget is DeleteTarget.Path || deleteTarget is DeleteTarget.SandboxPath
     WindowDialog(
         show = showDeleteDialog.value,
         title = stringResource(
@@ -890,6 +1003,7 @@ fun RuleConfigPage(
                     val target = deleteTarget ?: return@launch
                     val newConfig = when (target) {
                         is DeleteTarget.Path -> config.removeAllowedRealPath(packageName, target.index)
+                        is DeleteTarget.SandboxPath -> config.removeSandboxPath(packageName, target.index)
                         is DeleteTarget.Mapping -> config.removePathMapping(packageName, target.index)
                     }
                     saveConfig(newConfig)
@@ -903,6 +1017,7 @@ fun RuleConfigPage(
 // 删除目标类型
 private sealed class DeleteTarget {
     data class Path(val index: Int) : DeleteTarget()
+    data class SandboxPath(val index: Int) : DeleteTarget()
     data class Mapping(val index: Int) : DeleteTarget()
 }
 
@@ -936,6 +1051,7 @@ private fun SharedUidCard(sharedPackages: List<String>) {
 
 private enum class BrowseTarget {
     Path,
+    SandboxPath,
     ReadOnlyPath,
     DeniedPath,
     MappingTargetPath,
@@ -943,6 +1059,12 @@ private enum class BrowseTarget {
 }
 
 private val BrowseTarget.isPathRule: Boolean
+    get() = this == BrowseTarget.Path ||
+        this == BrowseTarget.SandboxPath ||
+        this == BrowseTarget.ReadOnlyPath ||
+        this == BrowseTarget.DeniedPath
+
+private val BrowseTarget.allowsExclude: Boolean
     get() = this == BrowseTarget.Path ||
         this == BrowseTarget.ReadOnlyPath ||
         this == BrowseTarget.DeniedPath

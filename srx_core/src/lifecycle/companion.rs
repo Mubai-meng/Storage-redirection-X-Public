@@ -92,15 +92,20 @@ fn write_status(client_fd: c_int, status: i32) {
 
 fn log_mount_request(request: &CompanionMountRequest) {
     log::info!(
-        "req pid={} pkg={} allow={} map={} map_only={} sandbox={}",
+        "req pid={} pkg={} allow={} map={} map_only={} sandbox={} sandbox_default={} sandbox_paths={}",
         request.pid,
         request.package_name,
         request.allowed_real_paths.len(),
         request.path_mappings.len(),
         request.is_mapping_mode_only,
-        request.is_sandbox_enabled
+        request.is_sandbox_enabled,
+        request.is_sandbox_default_enabled,
+        request.sandbox_paths.len()
     );
 
+    for path in &request.sandbox_paths {
+        log::info!("req sandbox path={}", path);
+    }
     if !request.allowed_real_paths.is_empty() {
         for path in &request.allowed_real_paths {
             log::info!("req allow={}", path);

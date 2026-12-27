@@ -49,9 +49,24 @@ internal fun debugMappingPath(raw: String): String {
     return validation.normalized
 }
 
+internal fun debugSandboxPath(raw: String): String {
+    val validation = RedirectConfig.validateSandboxPath(raw)
+    require(validation is PathValidationResult.Valid) { "Invalid sandbox path: $raw ($validation)" }
+    return validation.normalized
+}
+
 internal fun parseDebugAppConfig(packageName: String, json: JsonObject, existing: AppRedirectConfig? = null): AppRedirectConfig {
-    require(json.keySet().all { it in setOf("enabled", "sandbox_enabled", "allowed_real_paths", "path_mappings") }) {
-        "Config fields: enabled, sandbox_enabled, allowed_real_paths, path_mappings"
+    require(json.keySet().all {
+        it in setOf(
+            "enabled",
+            "sandbox_enabled",
+            "sandbox_default_enabled",
+            "sandbox_paths",
+            "allowed_real_paths",
+            "path_mappings",
+        )
+    }) {
+        "Config fields: enabled, sandbox_enabled, sandbox_default_enabled, sandbox_paths, allowed_real_paths, path_mappings"
     }
     val current = existing ?: AppRedirectConfig(packageName)
     val isEnabled = json.get("enabled")?.let {
@@ -62,6 +77,17 @@ internal fun parseDebugAppConfig(packageName: String, json: JsonObject, existing
         require(it.isJsonPrimitive && it.asJsonPrimitive.isBoolean) { "sandbox_enabled must be a boolean" }
         it.asBoolean
     } ?: current.isSandboxEnabled
+    val isSandboxDefaultEnabled = json.get("sandbox_default_enabled")?.let {
+        require(it.isJsonPrimitive && it.asJsonPrimitive.isBoolean) { "sandbox_default_enabled must be a boolean" }
+        it.asBoolean
+    } ?: current.isSandboxDefaultEnabled
+    val sandboxPaths = json.get("sandbox_paths")?.let {
+        require(it.isJsonArray) { "sandbox_paths must be an array" }
+        it.asJsonArray.map { path ->
+            require(path.isJsonPrimitive && path.asJsonPrimitive.isString) { "Sandbox path must be a string" }
+            debugSandboxPath(path.asString)
+        }
+    } ?: current.sandboxPaths
     val allowedPaths = json.get("allowed_real_paths")?.let {
         require(it.isJsonArray) { "allowed_real_paths must be an array" }
         it.asJsonArray.map { path ->
@@ -82,6 +108,8 @@ internal fun parseDebugAppConfig(packageName: String, json: JsonObject, existing
     return current.copy(
         isEnabled = isEnabled,
         isSandboxEnabled = isSandboxEnabled,
+        isSandboxDefaultEnabled = isSandboxDefaultEnabled,
+        sandboxPaths = sandboxPaths,
         allowedRealPaths = allowedPaths,
         pathMappings = mappings,
     )

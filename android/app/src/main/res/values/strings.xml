@@ -153,8 +153,15 @@
     <string name="rule_config_redirect_disabled">Redirect disabled</string>
     <string name="rule_config_sandbox">Sandbox</string>
     <string name="rule_config_sandbox_enabled">Unmatched paths are redirected to the app sandbox</string>
+    <string name="rule_config_sandbox_custom">Only sandbox paths are redirected to the app sandbox</string>
     <string name="rule_config_sandbox_disabled">Only configured rules apply; unmatched paths stay unchanged</string>
     <string name="rule_config_sandbox_system_default">Off by default for system apps</string>
+    <string name="rule_config_sandbox_default_rule">Default rule</string>
+    <string name="rule_config_sandbox_default_rule_enabled">Unmatched paths are redirected to the app sandbox</string>
+    <string name="rule_config_sandbox_default_rule_disabled">Only the sandbox paths below are redirected to the app sandbox</string>
+    <string name="rule_config_sandbox_paths">Sandbox paths</string>
+    <string name="rule_config_add_sandbox_path">Add sandbox path</string>
+    <string name="rule_config_no_sandbox_paths">No sandbox paths configured; all paths stay real</string>
     <string name="rule_config_allowed_paths">Allowed Paths</string>
     <string name="rule_config_readonly_paths">Read-only Paths</string>
     <string name="rule_config_denied_paths">Inaccessible Paths</string>

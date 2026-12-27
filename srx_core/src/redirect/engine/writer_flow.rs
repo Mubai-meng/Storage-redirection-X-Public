@@ -51,6 +51,8 @@ struct WriterFlow<'a> {
     enabled_in_memory: bool,
     enabled_in_raw: bool,
     is_sandbox_enabled: bool,
+    is_sandbox_default_enabled: bool,
+    is_sandbox_path_hit: bool,
     is_sandbox_rule_hit: bool,
     resolved_path: String,
     caller_mappings: Arc<Vec<PathMapping>>,
@@ -90,6 +92,8 @@ impl<'a> WriterFlow<'a> {
             enabled_in_memory: false,
             enabled_in_raw: false,
             is_sandbox_enabled: true,
+            is_sandbox_default_enabled: true,
+            is_sandbox_path_hit: false,
             is_sandbox_rule_hit: false,
             resolved_path: String::new(),
             caller_mappings: Arc::new(Vec::new()),
@@ -263,6 +267,8 @@ impl<'a> WriterFlow<'a> {
         self.enabled_in_raw = raw_enabled_state == RawUserEnabledState::Enabled;
         self.is_sandbox_enabled =
             config.get_sandbox_enabled(&self.effective_caller_package, self.effective_caller_uid);
+        self.is_sandbox_default_enabled = config
+            .get_sandbox_default_enabled(&self.effective_caller_package, self.effective_caller_uid);
         self.enable_ms = paths::monotonic_ms().saturating_sub(enable_started_ms);
         if raw_enabled_state == RawUserEnabledState::Disabled
             || (!self.enabled_in_memory && !self.enabled_in_raw)
@@ -348,6 +354,13 @@ impl<'a> WriterFlow<'a> {
 
     fn classify_allow(&mut self) -> Option<RedirectDecision> {
         let allow_started_ms = paths::monotonic_ms();
+        self.is_sandbox_path_hit = self.is_sandbox_enabled
+            && !self.is_sandbox_default_enabled
+            && writer::matches_caller_sandbox_path(
+                &self.resolved_path,
+                &self.effective_caller_package,
+                self.effective_caller_uid,
+            );
         match writer::classify_path_by_caller_real_paths(
             &self.resolved_path,
             &self.effective_caller_package,
@@ -384,22 +397,25 @@ impl<'a> WriterFlow<'a> {
                 );
             }
             writer::CallerRealPathMatch::Allowed => {
-                self.allow_ms = paths::monotonic_ms().saturating_sub(allow_started_ms);
-                let allowed_count = WRITER_ALLOWED_LOG_COUNT.fetch_add(1, Ordering::Relaxed) + 1;
-                if should_log_step(allowed_count, WRITER_ALLOWED_LOG_STEP) {
-                    log::debug!(
-                        "writer: real allow caller={} uid={} path={} n={}",
-                        self.effective_caller_package,
-                        self.effective_caller_uid,
-                        self.resolved_path,
-                        allowed_count
-                    );
+                if !self.is_sandbox_path_hit {
+                    self.allow_ms = paths::monotonic_ms().saturating_sub(allow_started_ms);
+                    let allowed_count =
+                        WRITER_ALLOWED_LOG_COUNT.fetch_add(1, Ordering::Relaxed) + 1;
+                    if should_log_step(allowed_count, WRITER_ALLOWED_LOG_STEP) {
+                        log::debug!(
+                            "writer: real allow caller={} uid={} path={} n={}",
+                            self.effective_caller_package,
+                            self.effective_caller_uid,
+                            self.resolved_path,
+                            allowed_count
+                        );
+                    }
+                    let decision = RedirectDecision {
+                        action: RedirectAction::Allow,
+                        new_path: String::new(),
+                    };
+                    return Some(self.finish("allowed", decision, true));
                 }
-                let decision = RedirectDecision {
-                    action: RedirectAction::Allow,
-                    new_path: String::new(),
-                };
-                return Some(self.finish("allowed", decision, true));
             }
             writer::CallerRealPathMatch::None => {}
         }
@@ -409,13 +425,22 @@ impl<'a> WriterFlow<'a> {
 
     fn resolve_target(&mut self) -> Option<RedirectDecision> {
         self.fallback_started_ms = paths::monotonic_ms();
-        if !self.is_sandbox_enabled && !self.is_sandbox_rule_hit {
+        let should_use_sandbox = self.is_sandbox_enabled
+            && (self.is_sandbox_default_enabled
+                || self.is_sandbox_path_hit
+                || self.is_sandbox_rule_hit);
+        if !should_use_sandbox {
             self.fallback_ms = paths::monotonic_ms().saturating_sub(self.fallback_started_ms);
             let decision = RedirectDecision {
                 action: RedirectAction::Allow,
                 new_path: String::new(),
             };
-            return Some(self.finish("sandbox_off", decision, true));
+            let exit_reason = if self.is_sandbox_enabled {
+                "sandbox_custom_miss"
+            } else {
+                "sandbox_off"
+            };
+            return Some(self.finish(exit_reason, decision, true));
         }
         self.redirect_target = writer::resolve_system_writer_redirect_target(
             &self.effective_caller_package,

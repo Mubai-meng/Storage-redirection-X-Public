@@ -79,6 +79,10 @@ impl SettingsHub {
         false
     }
 
+    pub fn get_sandbox_paths(&self, package_name: &str, app_uid: i32) -> Vec<String> {
+        self.enabled_user_paths(package_name, app_uid, |user| &user.sandbox_paths)
+    }
+
     pub fn get_allowed_real_paths(&self, package_name: &str, app_uid: i32) -> Vec<String> {
         self.enabled_user_paths(package_name, app_uid, |user| &user.allowed_real_paths)
     }
@@ -113,6 +117,21 @@ impl SettingsHub {
             Some(user) if user.is_enabled => select(user).clone(),
             _ => Vec::new(),
         }
+    }
+
+    // 默认规则未配置时保持开启，即未命中规则的路径默认进入沙盒
+    pub fn get_sandbox_default_enabled(&self, package_name: &str, app_uid: i32) -> bool {
+        let state = self.state.lock().unwrap_or_else(|err| err.into_inner());
+        if state.is_loaded && package_name != SELF_PACKAGE_NAME
+            && let Some(value) = state
+                .apps
+                .get(package_name)
+                .and_then(|app| app.user_profiles.get(&platform::user_id_from_uid(app_uid)))
+                .and_then(|user| user.is_sandbox_default_enabled)
+        {
+            return value;
+        }
+        true
     }
 
     // 未配置时系统应用默认关闭沙盒，其余应用默认开启

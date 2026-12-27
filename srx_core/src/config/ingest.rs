@@ -74,6 +74,8 @@ pub fn parse_app_config(state: &mut SettingsState, package_name: &str, json_cont
         let mut user_profile = UserProfile {
             is_enabled: true,
             is_sandbox_enabled: None,
+            is_sandbox_default_enabled: None,
+            sandbox_paths: Vec::new(),
             allowed_real_paths: Vec::new(),
             excluded_real_paths: Vec::new(),
             readonly_real_paths: Vec::new(),
@@ -93,7 +95,33 @@ pub fn parse_app_config(state: &mut SettingsState, package_name: &str, json_cont
             user_profile.is_sandbox_enabled = Some(flag);
         }
 
+        if let Some(default_rule) = user_obj.get("sandbox_default_enabled")
+            && let Some(flag) = default_rule.as_bool()
+        {
+            user_profile.is_sandbox_default_enabled = Some(flag);
+        }
+
         let storage_root = format!("/storage/emulated/{}", user_id);
+
+        if let Some(paths_value) = user_obj.get("sandbox_paths")
+            && let Some(paths_list) = paths_value.as_array()
+        {
+            for item in paths_list {
+                let Some(raw) = item.as_str() else {
+                    continue;
+                };
+                let Some(resolved) = resolve_sandbox_path_for_user(raw, &storage_root) else {
+                    log::warn!(
+                        "skip sandbox path (invalid, relative only): user={} path={}",
+                        user_id,
+                        raw
+                    );
+                    continue;
+                };
+                user_profile.sandbox_paths.push(resolved);
+            }
+            normalize_paths(&mut user_profile.sandbox_paths);
+        }
 
         if let Some(paths_value) = user_obj.get("allowed_real_paths")
             && let Some(paths_list) = paths_value.as_array()
@@ -333,6 +361,27 @@ fn normalize_excluded_hidden_segment(segment: &str) -> &str {
         return segment;
     }
     normalized
+}
+
+// 沙盒路径只接受普通相对路径，不接受 !、^、$ 规则前缀；Android 下仅支持 media
+fn resolve_sandbox_path_for_user(raw_path: &str, storage_root: &str) -> Option<String> {
+    let (RealPathRuleKind::Allowed, resolved) =
+        resolve_allowed_path_rule_for_user(raw_path, storage_root)?
+    else {
+        return None;
+    };
+    let relative = resolved.strip_prefix(&format!("{}/", storage_root))?;
+    let mut segments = relative.split('/');
+    if segments
+        .next()
+        .is_some_and(|segment| segment.eq_ignore_ascii_case("Android"))
+        && !segments
+            .next()
+            .is_some_and(|segment| segment.eq_ignore_ascii_case("media"))
+    {
+        return None;
+    }
+    Some(resolved)
 }
 
 // 映射路径拒绝 ! 与 ^ 前缀，只接受普通相对路径

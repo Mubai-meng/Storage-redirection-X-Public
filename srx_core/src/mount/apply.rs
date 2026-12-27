@@ -367,29 +367,10 @@ impl MountPlanner {
             return false;
         }
 
-        if !path_mappings.is_empty() {
-            let resolved_mappings = self.resolve_path_mappings(path_mappings, &storage_path);
-            log::info!(
-                "rules-only map resolve in={} effective={}",
-                path_mappings.len(),
-                resolved_mappings.len()
-            );
-            let mut is_any_applied = false;
-            let _ = self.apply_resolved_path_mappings(
-                &resolved_mappings,
-                &storage_path,
-                &storage_path,
-                true,
-                false,
-                Some(&mut is_any_applied),
-            );
-            let _ = is_any_applied;
-        }
+        self.apply_rule_path_mappings(path_mappings, &storage_path);
 
         if !excluded_real_paths.is_empty() {
-            let resolved_target_storage =
-                self.resolve_user_path(&self.normalize_path(&self.redirect_target));
-            let redirect_backend = self.to_data_media_backend_path(&resolved_target_storage);
+            let redirect_backend = self.resolve_rule_redirect_backend();
             if redirect_backend.is_empty() {
                 log::warn!("rules-only exclude skip: redirect target invalid");
             } else if !self.apply_excluded_real_paths(
@@ -402,15 +383,102 @@ impl MountPlanner {
             }
         }
 
-        if !self.apply_readonly_real_paths(readonly_real_paths, &storage_path) {
-            return false;
-        }
-
-        if !self.apply_denied_real_paths(denied_real_paths, &storage_path) {
+        if !self.apply_rule_readonly_and_denied(readonly_real_paths, denied_real_paths, &storage_path)
+        {
             return false;
         }
 
         log::info!("rules-only done");
         true
+    }
+
+    // 默认规则关闭：只将沙盒路径与排除规则挂载到应用沙盒，未配置的路径保持真实
+    pub fn apply_custom_sandbox(
+        &mut self,
+        sandbox_paths: &[String],
+        excluded_real_paths: &[String],
+        readonly_real_paths: &[String],
+        denied_real_paths: &[String],
+        path_mappings: &[PathMapping],
+    ) -> bool {
+        if !self.ensure_mount_namespace_prepared() {
+            log::error!("mount ns init failed");
+            return false;
+        }
+
+        let storage_path = format!("/storage/emulated/{}", self.user_id);
+        let data_media_root = format!("/data/media/{}", self.user_id);
+        if !fs::is_directory(&data_media_root) {
+            log::error!("data/media missing: {}", data_media_root);
+            return false;
+        }
+
+        let mut sandbox_rules = Vec::with_capacity(sandbox_paths.len() + excluded_real_paths.len());
+        sandbox_rules.extend_from_slice(sandbox_paths);
+        sandbox_rules.extend_from_slice(excluded_real_paths);
+        if !sandbox_rules.is_empty() {
+            let redirect_backend = self.resolve_rule_redirect_backend();
+            if redirect_backend.is_empty() {
+                log::warn!("custom sandbox skip: redirect target invalid");
+            } else if !self.apply_excluded_real_paths(
+                &sandbox_rules,
+                std::slice::from_ref(&storage_path),
+                &storage_path,
+                &redirect_backend,
+            ) {
+                return false;
+            }
+        }
+
+        // 映射在沙盒路径之后应用，保持与运行时路由的映射优先顺序一致
+        self.apply_rule_path_mappings(path_mappings, &storage_path);
+
+        if !self.apply_rule_readonly_and_denied(readonly_real_paths, denied_real_paths, &storage_path)
+        {
+            return false;
+        }
+
+        log::info!("custom sandbox done");
+        true
+    }
+
+    fn resolve_rule_redirect_backend(&self) -> String {
+        let resolved_target_storage =
+            self.resolve_user_path(&self.normalize_path(&self.redirect_target));
+        self.to_data_media_backend_path(&resolved_target_storage)
+    }
+
+    fn apply_rule_path_mappings(&mut self, path_mappings: &[PathMapping], storage_path: &str) {
+        if path_mappings.is_empty() {
+            return;
+        }
+        let resolved_mappings = self.resolve_path_mappings(path_mappings, storage_path);
+        log::info!(
+            "rules map resolve in={} effective={}",
+            path_mappings.len(),
+            resolved_mappings.len()
+        );
+        let mut is_any_applied = false;
+        let _ = self.apply_resolved_path_mappings(
+            &resolved_mappings,
+            storage_path,
+            storage_path,
+            true,
+            false,
+            Some(&mut is_any_applied),
+        );
+        let _ = is_any_applied;
+    }
+
+    fn apply_rule_readonly_and_denied(
+        &self,
+        readonly_real_paths: &[String],
+        denied_real_paths: &[String],
+        storage_path: &str,
+    ) -> bool {
+        if !self.apply_readonly_real_paths(readonly_real_paths, storage_path) {
+            return false;
+        }
+        self.apply_denied_real_paths(denied_real_paths, storage_path)
     }
 }

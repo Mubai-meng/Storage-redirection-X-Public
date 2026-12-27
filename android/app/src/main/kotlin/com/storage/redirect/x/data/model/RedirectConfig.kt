@@ -52,6 +52,7 @@ data class RedirectConfig(
     // 更新应用配置
     fun updateAppConfig(config: AppRedirectConfig): RedirectConfig {
         // 标准化路径
+        val cleanedSandboxPaths = normalizeSandboxPaths(config.sandboxPaths)
         val cleanedPaths = normalizeAllowedPaths(config.allowedRealPaths)
 
         val mappingByRequest = linkedMapOf<String, StoragePathMapping>()
@@ -64,6 +65,7 @@ data class RedirectConfig(
         val cleanedMappings = mappingByRequest.values.sortedBy { it.requestPath }
 
         val cleanedConfig = config.copy(
+            sandboxPaths = cleanedSandboxPaths,
             allowedRealPaths = cleanedPaths,
             pathMappings = cleanedMappings,
         )
@@ -80,6 +82,33 @@ data class RedirectConfig(
         }
 
         return copy(redirectApps = newRedirectApps, appConfigs = newConfigs)
+    }
+
+    // 添加加入沙盒的路径
+    fun addSandboxPaths(packageName: String, paths: List<String>): RedirectConfig {
+        val existing = getAppConfig(packageName)
+        val newConfig = existing?.copy(
+            sandboxPaths = existing.sandboxPaths + paths
+        ) ?: AppRedirectConfig(
+            packageName = packageName, isEnabled = true, sandboxPaths = paths
+        )
+        return updateAppConfig(newConfig)
+    }
+
+    // 移除加入沙盒的路径
+    fun removeSandboxPath(packageName: String, index: Int): RedirectConfig {
+        val existing = getAppConfig(packageName) ?: return this
+        if (index >= existing.sandboxPaths.size) return this
+        val newPaths = existing.sandboxPaths.toMutableList().apply { removeAt(index) }
+        return updateAppConfig(existing.copy(sandboxPaths = newPaths))
+    }
+
+    // 替换指定位置的沙盒路径
+    fun updateSandboxPath(packageName: String, index: Int, path: String): RedirectConfig {
+        val existing = getAppConfig(packageName) ?: return this
+        if (index >= existing.sandboxPaths.size) return this
+        val newPaths = existing.sandboxPaths.toMutableList().apply { this[index] = path }
+        return updateAppConfig(existing.copy(sandboxPaths = newPaths))
     }
 
     // 添加允许访问的真实路径
@@ -148,6 +177,19 @@ data class RedirectConfig(
     companion object {
         // 后端始终恢复真实 Android 目录，视为隐含的允许规则
         private const val ANDROID_DIRECTORY = "Android"
+
+        // 标准化沙盒路径：只接受普通相对路径，允许通配符供手动配置使用
+        fun normalizeSandboxPath(raw: String): String? {
+            val value = raw.trim()
+            if (value.isEmpty()) return null
+            if (RealPathRuleMode.of(value) != RealPathRuleMode.Allow) return null
+            val normalized = normalizeRelativePath(value) ?: return null
+            if (!isSandboxAndroidPathAllowed(normalized)) return null
+            return normalized
+        }
+
+        fun normalizeSandboxPaths(paths: List<String>): List<String> =
+            paths.mapNotNull { normalizeSandboxPath(it) }.distinct().sorted()
 
         // 标准化允许路径规则：支持 ! 与 ^ 前缀
         fun normalizeAllowedPath(raw: String): String? {
@@ -257,6 +299,30 @@ data class RedirectConfig(
             val isMediaPath = segments.getOrNull(1).equals("media", ignoreCase = true)
             return if (mode != RealPathRuleMode.Allow && isMediaPath) validation
             else PathValidationResult.AndroidAlwaysAllowed
+        }
+
+        // 校验界面添加的沙盒路径：不接受规则前缀和通配符，Android 下仅支持 media
+        fun validateSandboxPath(raw: String): PathValidationResult {
+            val value = raw.trim()
+            if (value.isEmpty()) {
+                return PathValidationResult.Empty
+            }
+            if (RealPathRuleMode.of(value) != RealPathRuleMode.Allow) {
+                return PathValidationResult.ExclusionNotAllowed
+            }
+            if (containsWildcard(value)) {
+                return PathValidationResult.WildcardNotAllowed
+            }
+            val validation = validateRelativePath(value)
+            if (validation !is PathValidationResult.Valid) return validation
+            return if (isSandboxAndroidPathAllowed(validation.normalized)) validation
+            else PathValidationResult.AndroidAlwaysAllowed
+        }
+
+        private fun isSandboxAndroidPathAllowed(path: String): Boolean {
+            val segments = path.split('/')
+            if (!segments[0].equals(ANDROID_DIRECTORY, ignoreCase = true)) return true
+            return segments.getOrNull(1).equals("media", ignoreCase = true)
         }
 
         // 校验映射路径：不允许规则前缀和通配符；privateOwner 允许该应用自己的私有子目录

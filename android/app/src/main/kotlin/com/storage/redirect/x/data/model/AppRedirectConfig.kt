@@ -9,6 +9,8 @@ data class AppRedirectConfig(
     val packageName: String,
     val isEnabled: Boolean = true,
     val isSandboxEnabled: Boolean? = null,
+    val isSandboxDefaultEnabled: Boolean = true,
+    val sandboxPaths: List<String> = emptyList(),
     val allowedRealPaths: List<String> = emptyList(),
     val pathMappings: List<StoragePathMapping> = emptyList()
 ) {
@@ -19,6 +21,12 @@ data class AppRedirectConfig(
         val obj = JsonObject()
         obj.addProperty("enabled", isEnabled)
         isSandboxEnabled?.let { obj.addProperty("sandbox_enabled", it) }
+        obj.addProperty("sandbox_default_enabled", isSandboxDefaultEnabled)
+        if (sandboxPaths.isNotEmpty()) {
+            val arr = JsonArray()
+            sandboxPaths.forEach { arr.add(it) }
+            obj.add("sandbox_paths", arr)
+        }
         if (allowedRealPaths.isNotEmpty()) {
             val arr = JsonArray()
             allowedRealPaths.forEach { arr.add(it) }
@@ -39,6 +47,13 @@ data class AppRedirectConfig(
             val isSandboxEnabled = json.get("sandbox_enabled")?.takeIf {
                 it.isJsonPrimitive && it.asJsonPrimitive.isBoolean
             }?.asBoolean
+            val isSandboxDefaultEnabled = json.get("sandbox_default_enabled")?.takeIf {
+                it.isJsonPrimitive && it.asJsonPrimitive.isBoolean
+            }?.asBoolean ?: true
+
+            val sandboxPaths = json.getAsJsonArray("sandbox_paths")
+                ?.mapNotNull { it.asString?.trim()?.takeIf { s -> s.isNotEmpty() } }
+                ?: emptyList()
 
             val allowedRealPaths = json.getAsJsonArray("allowed_real_paths")
                 ?.mapNotNull { it.asString?.trim()?.takeIf { s -> s.isNotEmpty() } }
@@ -60,6 +75,8 @@ data class AppRedirectConfig(
                 packageName = packageName,
                 isEnabled = isEnabled,
                 isSandboxEnabled = isSandboxEnabled,
+                isSandboxDefaultEnabled = isSandboxDefaultEnabled,
+                sandboxPaths = sandboxPaths,
                 allowedRealPaths = allowedRealPaths,
                 pathMappings = mappings.sortedBy { it.requestPath },
             )

@@ -57,6 +57,8 @@ struct RouterState {
     storage_root: String,
     redirect_target: String,
     is_sandbox_enabled: bool,
+    is_sandbox_default_enabled: bool,
+    sandbox_paths: Vec<String>,
     allowed_real_paths: Vec<String>,
     excluded_real_paths: Vec<String>,
     denied_real_paths: Vec<String>,
@@ -71,6 +73,8 @@ impl RouterState {
             storage_root: String::new(),
             redirect_target: String::new(),
             is_sandbox_enabled: true,
+            is_sandbox_default_enabled: true,
+            sandbox_paths: Vec::new(),
             allowed_real_paths: Vec::new(),
             excluded_real_paths: Vec::new(),
             denied_real_paths: Vec::new(),
@@ -132,6 +136,8 @@ impl PathRouter {
         app_uid: i32,
         redirect_target: &str,
         is_sandbox_enabled: bool,
+        is_sandbox_default_enabled: bool,
+        sandbox_paths: &[String],
         allowed_real_paths: &[String],
         excluded_real_paths: &[String],
         denied_real_paths: &[String],
@@ -144,7 +150,10 @@ impl PathRouter {
         state.redirect_target =
             paths::resolve_user_path(&paths::normalize(redirect_target), state.user_id);
         state.is_sandbox_enabled = is_sandbox_enabled;
+        state.is_sandbox_default_enabled = is_sandbox_default_enabled;
 
+        state.sandbox_paths =
+            normalize_router_real_paths(sandbox_paths, state.user_id, &state.storage_root);
         state.allowed_real_paths =
             normalize_router_real_paths(allowed_real_paths, state.user_id, &state.storage_root);
         state.excluded_real_paths =
@@ -193,10 +202,12 @@ impl PathRouter {
             .dedup_by(|a, b| a.request_path == b.request_path);
 
         log::info!(
-            "router cfg pkg={} user={} sandbox={} allow={} excl={} deny={} map={}",
+            "router cfg pkg={} user={} sandbox={} sandbox_default={} sandbox_paths={} allow={} excl={} deny={} map={}",
             state.current_package,
             state.user_id,
             state.is_sandbox_enabled,
+            state.is_sandbox_default_enabled,
+            state.sandbox_paths.len(),
             state.allowed_real_paths.len(),
             state.excluded_real_paths.len(),
             state.denied_real_paths.len(),
@@ -366,7 +377,13 @@ impl PathRouter {
             }
         }
 
-        if matches_real_path(&state.allowed_real_paths, &resolved, &state.storage_root) {
+        // 默认规则关闭时自定义沙盒路径优先于允许规则，确保挂载与 Hook 判定一致
+        let is_sandbox_path_hit = state.is_sandbox_enabled
+            && !state.is_sandbox_default_enabled
+            && matches_real_path(&state.sandbox_paths, &resolved, &state.storage_root);
+        if !is_sandbox_path_hit
+            && matches_real_path(&state.allowed_real_paths, &resolved, &state.storage_root)
+        {
             let allow_ms = paths::monotonic_ms().saturating_sub(allow_started_ms);
             self.stats.allowed.fetch_add(1, Ordering::Relaxed);
             let decision = RedirectDecision::allow();
@@ -391,14 +408,18 @@ impl PathRouter {
 
         let redirected =
             generate_redirected_path(&state.storage_root, &state.redirect_target, &resolved);
-        if !state.is_sandbox_enabled || redirected == resolved {
+        let should_redirect = state.is_sandbox_enabled
+            && (state.is_sandbox_default_enabled || is_sandbox_path_hit);
+        if !should_redirect || redirected == resolved {
             self.stats.allowed.fetch_add(1, Ordering::Relaxed);
             let decision = RedirectDecision::allow();
             log_router_perf(
-                if state.is_sandbox_enabled {
-                    "same"
-                } else {
+                if !state.is_sandbox_enabled {
                     "sandbox_off"
+                } else if !state.is_sandbox_default_enabled && !is_sandbox_path_hit {
+                    "sandbox_custom_miss"
+                } else {
+                    "same"
                 },
                 original_path,
                 &normalized,

@@ -17,6 +17,8 @@ pub mod watcher;
 pub struct UserProfile {
     pub is_enabled: bool,
     pub is_sandbox_enabled: Option<bool>,
+    pub is_sandbox_default_enabled: Option<bool>,
+    pub sandbox_paths: Vec<String>,
     pub allowed_real_paths: Vec<String>,
     pub excluded_real_paths: Vec<String>,
     pub readonly_real_paths: Vec<String>,

@@ -228,6 +228,8 @@ Config directory on device:
 - Do not include `.` or `..` path segments.
 - Do not configure Android private storage such as `Android/data`, `Android/media`, or `Android/obb`; the manager rejects `Android/data`.
 - `sandbox_enabled`: whether unmatched paths redirect to the app sandbox by default; system apps default to `false`, other apps to `true`. When off, only configured rules apply.
+- `sandbox_default_enabled`: when the sandbox is on, whether unmatched paths are redirected to the app sandbox; defaults to `true`. When off, only paths in `sandbox_paths` are redirected to the sandbox.
+- `sandbox_paths`: relative paths redirected to the app sandbox when `sandbox_enabled` is on and `sandbox_default_enabled` is off. All other paths stay real.
 - `allowed_real_paths` supports `*` and `?` wildcards.
 - `allowed_real_paths` supports `!` exclusion prefix, for example `!Download/Private`.
 - `allowed_real_paths` supports `^` read-only prefix, for example `^Documents/MyApp`.

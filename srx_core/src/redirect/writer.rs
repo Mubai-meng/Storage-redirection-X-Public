@@ -79,15 +79,7 @@ pub fn classify_path_by_caller_real_paths(
 
     CALLER_ALLOWED_CACHE.with(|cache| {
         let mut cache = cache.borrow_mut();
-        let config_version = SettingsHub::instance().config_version();
-        if !(cache.package_name == caller_package
-            && cache.caller_uid == caller_uid
-            && cache.config_version == config_version
-            && cache.is_loaded)
-        {
-            cache.config_version = config_version;
-            refresh_caller_real_paths_cache(&mut cache, caller_package, caller_uid);
-        }
+        ensure_caller_allowed_cache(&mut cache, caller_package, caller_uid);
 
         if matches_any_real_path(&cache.denied_real_paths, resolved_path) {
             return CallerRealPathMatch::Denied;
@@ -102,6 +94,22 @@ pub fn classify_path_by_caller_real_paths(
             return CallerRealPathMatch::Allowed;
         }
         CallerRealPathMatch::None
+    })
+}
+
+pub fn matches_caller_sandbox_path(
+    resolved_path: &str,
+    caller_package: &str,
+    caller_uid: i32,
+) -> bool {
+    if resolved_path.is_empty() {
+        return false;
+    }
+
+    CALLER_ALLOWED_CACHE.with(|cache| {
+        let mut cache = cache.borrow_mut();
+        ensure_caller_allowed_cache(&mut cache, caller_package, caller_uid);
+        matches_any_real_path(&cache.sandbox_paths, resolved_path)
     })
 }
 
@@ -410,6 +418,23 @@ fn matches_any_real_path(path_list: &[String], resolved_path: &str) -> bool {
         .any(|path| !path.is_empty() && paths::matches(path, resolved_path, true))
 }
 
+fn ensure_caller_allowed_cache(
+    cache: &mut CallerAllowedCache,
+    caller_package: &str,
+    caller_uid: i32,
+) {
+    let config_version = SettingsHub::instance().config_version();
+    if cache.package_name == caller_package
+        && cache.caller_uid == caller_uid
+        && cache.config_version == config_version
+        && cache.is_loaded
+    {
+        return;
+    }
+    cache.config_version = config_version;
+    refresh_caller_real_paths_cache(cache, caller_package, caller_uid);
+}
+
 fn refresh_caller_real_paths_cache(
     cache: &mut CallerAllowedCache,
     caller_package: &str,
@@ -419,6 +444,7 @@ fn refresh_caller_real_paths_cache(
     cache.caller_uid = caller_uid;
     cache.is_loaded = true;
     cache.allowed_real_paths.clear();
+    cache.sandbox_paths.clear();
     cache.excluded_real_paths.clear();
     cache.readonly_real_paths.clear();
     cache.denied_real_paths.clear();
@@ -429,6 +455,7 @@ fn refresh_caller_real_paths_cache(
 
     let config = SettingsHub::instance();
     cache.allowed_real_paths = config.get_allowed_real_paths(caller_package, caller_uid);
+    cache.sandbox_paths = config.get_sandbox_paths(caller_package, caller_uid);
     cache.excluded_real_paths = config.get_excluded_real_paths(caller_package, caller_uid);
     cache.readonly_real_paths = config.get_readonly_real_paths(caller_package, caller_uid);
     cache.denied_real_paths = config.get_denied_real_paths(caller_package, caller_uid);
@@ -458,6 +485,7 @@ struct CallerAllowedCache {
     config_version: u64,
     is_loaded: bool,
     allowed_real_paths: Vec<String>,
+    sandbox_paths: Vec<String>,
     excluded_real_paths: Vec<String>,
     readonly_real_paths: Vec<String>,
     denied_real_paths: Vec<String>,
@@ -481,6 +509,7 @@ thread_local! {
         config_version: 0,
         is_loaded: false,
         allowed_real_paths: Vec::new(),
+        sandbox_paths: Vec::new(),
         excluded_real_paths: Vec::new(),
         readonly_real_paths: Vec::new(),
         denied_real_paths: Vec::new(),

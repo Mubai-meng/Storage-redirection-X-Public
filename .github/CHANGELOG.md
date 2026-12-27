@@ -1,3 +1,4 @@
+- Add a default-rule switch for the app sandbox with custom sandbox-only paths
 - Open rule configuration from a file monitor entry
 - Edit existing rule rows from the configuration pages
 - Record FUSE directory creation in the file monitor
@@ -19,6 +20,7 @@
 
 ---
 
+- 为应用沙盒增加默认规则开关，关闭后可自定义加入沙盒的路径
 - 支持从文件监视记录直接打开对应规则配置
 - 支持在配置页直接编辑已有规则行
 - 文件监视记录 FUSE 目录创建操作

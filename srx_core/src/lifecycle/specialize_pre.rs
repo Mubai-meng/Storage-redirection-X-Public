@@ -323,13 +323,18 @@ impl RuntimeFlow {
         let readonly_real_paths = config.get_readonly_real_paths(&self.package_name, self.app_uid);
         let denied_real_paths = config.get_denied_real_paths(&self.package_name, self.app_uid);
         let is_sandbox_enabled = config.get_sandbox_enabled(&self.package_name, self.app_uid);
+        let is_sandbox_default_enabled =
+            config.get_sandbox_default_enabled(&self.package_name, self.app_uid);
+        let sandbox_paths = config.get_sandbox_paths(&self.package_name, self.app_uid);
         let mut path_mappings = config.get_path_mappings(&self.package_name, self.app_uid);
         let mut is_mapping_mode_only = false;
 
         log::info!(
-            "config sum pkg={} sandbox={} allow={} excl={} ro={} deny={} map={}",
+            "config sum pkg={} sandbox={} sandbox_default={} sandbox_paths={} allow={} excl={} ro={} deny={} map={}",
             self.package_name,
             is_sandbox_enabled,
+            is_sandbox_default_enabled,
+            sandbox_paths.len(),
             allowed_real_paths.len(),
             excluded_real_paths.len(),
             readonly_real_paths.len(),
@@ -339,6 +344,11 @@ impl RuntimeFlow {
 
         if !allowed_real_paths.is_empty() {
             log_allowed_real_paths(&allowed_real_paths);
+        }
+        if !sandbox_paths.is_empty() {
+            for path in &sandbox_paths {
+                log::info!("sandbox path={}", path);
+            }
         }
         if !excluded_real_paths.is_empty() {
             log_excluded_real_paths(&excluded_real_paths);
@@ -378,6 +388,8 @@ impl RuntimeFlow {
                 self.app_uid,
                 &redirect_base,
                 is_sandbox_enabled,
+                is_sandbox_default_enabled,
+                &[],
                 &[],
                 &[],
                 &[],
@@ -389,6 +401,8 @@ impl RuntimeFlow {
                 self.app_uid,
                 &redirect_base,
                 is_sandbox_enabled,
+                is_sandbox_default_enabled,
+                &sandbox_paths,
                 &allowed_real_paths,
                 &excluded_real_paths,
                 &denied_real_paths,
@@ -436,6 +450,8 @@ impl RuntimeFlow {
             &self.app_data_dir,
             &redirect_base,
             is_sandbox_enabled,
+            is_sandbox_default_enabled,
+            &sandbox_paths,
             &allowed_real_paths,
             &excluded_real_paths,
             &readonly_real_paths,

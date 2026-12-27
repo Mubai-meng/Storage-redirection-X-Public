@@ -260,6 +260,14 @@ fn is_user_profile_equivalent(left: &UserProfile, right: &UserProfile) -> bool {
     if left.is_sandbox_enabled != right.is_sandbox_enabled {
         return false;
     }
+    if left.is_sandbox_default_enabled.unwrap_or(true)
+        != right.is_sandbox_default_enabled.unwrap_or(true)
+    {
+        return false;
+    }
+    if left.sandbox_paths != right.sandbox_paths {
+        return false;
+    }
     if left.allowed_real_paths != right.allowed_real_paths {
         return false;
     }

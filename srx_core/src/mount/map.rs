@@ -93,8 +93,7 @@ impl MountPlanner {
 
             // 目录准备走底层路径，挂载源使用调用方提供的 FUSE 视图，
             // 避免应用绕过 MediaProvider 生成私有权限的文件。
-            let target_data_media =
-                format!("/data/media/{}/{}", self.user_id, target_relative);
+            let target_data_media = format!("/data/media/{}/{}", self.user_id, target_relative);
             let target_source = format!("{}/{}", target_source_root, target_relative);
 
             if should_use_existing_target_source_only {

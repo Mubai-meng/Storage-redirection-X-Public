@@ -66,7 +66,13 @@ pub fn should_log_config_summary_once(fingerprint: u64) -> bool {
 }
 
 fn create_marker(path: &CString) -> i32 {
-    unsafe { open(path.as_ptr(), O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0o600) }
+    unsafe {
+        open(
+            path.as_ptr(),
+            O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC,
+            0o600,
+        )
+    }
 }
 
 fn prune_summary_markers(current_path: &str) {
@@ -87,7 +93,10 @@ fn prune_summary_markers(current_path: &str) {
         return;
     }
     marker_paths.sort();
-    for path in marker_paths.iter().take(marker_paths.len() - MAX_OTHER_MARKERS) {
+    for path in marker_paths
+        .iter()
+        .take(marker_paths.len() - MAX_OTHER_MARKERS)
+    {
         let _ = fs::remove_file(path);
     }
 }

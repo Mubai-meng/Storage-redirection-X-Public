@@ -122,7 +122,8 @@ impl SettingsHub {
     // 默认规则未配置时保持开启，即未命中规则的路径默认进入沙盒
     pub fn get_sandbox_default_enabled(&self, package_name: &str, app_uid: i32) -> bool {
         let state = self.state.lock().unwrap_or_else(|err| err.into_inner());
-        if state.is_loaded && package_name != SELF_PACKAGE_NAME
+        if state.is_loaded
+            && package_name != SELF_PACKAGE_NAME
             && let Some(value) = state
                 .apps
                 .get(package_name)
@@ -137,7 +138,8 @@ impl SettingsHub {
     // 未配置时系统应用默认关闭沙盒，其余应用默认开启
     pub fn get_sandbox_enabled(&self, package_name: &str, app_uid: i32) -> bool {
         let state = self.state.lock().unwrap_or_else(|err| err.into_inner());
-        if state.is_loaded && package_name != SELF_PACKAGE_NAME
+        if state.is_loaded
+            && package_name != SELF_PACKAGE_NAME
             && let Some(value) = state
                 .apps
                 .get(package_name)

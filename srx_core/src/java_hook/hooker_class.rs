@@ -150,11 +150,7 @@ unsafe extern "C" fn prepare_query(
     prepare_cursor_query(caller_uid)
 }
 
-unsafe extern "C" fn finish_query(
-    _env: *mut JNIEnv,
-    _class: jclass,
-    query_token: jni_sys::jlong,
-) {
+unsafe extern "C" fn finish_query(_env: *mut JNIEnv, _class: jclass, query_token: jni_sys::jlong) {
     finish_cursor_query(query_token);
 }
 

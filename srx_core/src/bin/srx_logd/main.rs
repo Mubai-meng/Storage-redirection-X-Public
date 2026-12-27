@@ -227,7 +227,8 @@ impl LogState {
     }
 
     fn poll_timeout_ms(&self) -> i32 {
-        let deadline = self.log_flush_deadline
+        let deadline = self
+            .log_flush_deadline
             .into_iter()
             .chain(self.stats_flush_deadline)
             .min();
@@ -243,11 +244,17 @@ impl LogState {
 
     fn flush_due(&mut self) -> io::Result<()> {
         let now = Instant::now();
-        if self.log_flush_deadline.is_some_and(|deadline| deadline <= now) {
+        if self
+            .log_flush_deadline
+            .is_some_and(|deadline| deadline <= now)
+        {
             self.running.flush()?;
             self.log_flush_deadline = None;
         }
-        if self.stats_flush_deadline.is_some_and(|deadline| deadline <= now) {
+        if self
+            .stats_flush_deadline
+            .is_some_and(|deadline| deadline <= now)
+        {
             self.flush_stats()?;
         }
         Ok(())

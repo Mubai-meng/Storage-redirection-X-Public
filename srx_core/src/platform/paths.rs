@@ -338,7 +338,9 @@ fn resolve_mnt_emulated_alias(path: &str) -> Option<String> {
         "/mnt/pass_through/",
     ];
 
-    let relative = PREFIXES.iter().find_map(|prefix| path.strip_prefix(*prefix))?;
+    let relative = PREFIXES
+        .iter()
+        .find_map(|prefix| path.strip_prefix(*prefix))?;
     let (owner_id, suffix) = relative.split_once('/')?;
     if owner_id.is_empty() || !owner_id.bytes().all(|ch| ch.is_ascii_digit()) {
         return None;

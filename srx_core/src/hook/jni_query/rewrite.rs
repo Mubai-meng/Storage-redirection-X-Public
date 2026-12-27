@@ -70,7 +70,9 @@ pub(crate) fn prepare_cursor_query(caller_uid: i32) -> i64 {
     }
     let token = NEXT_QUERY_TOKEN.fetch_add(1, Ordering::Relaxed);
     PREPARED_QUERIES.with(|queries| {
-        queries.borrow_mut().insert(token, QueryCaller::new(caller_uid));
+        queries
+            .borrow_mut()
+            .insert(token, QueryCaller::new(caller_uid));
     });
     token
 }
@@ -136,7 +138,13 @@ fn rewrite_cursor_path_for_package(
     let caller_match = classify_path_by_caller_real_paths(path_text, caller_package, caller_uid);
     // 不可访问目录的真实条目没有可用副本，查询结果一律隐藏
     if matches!(caller_match, CallerRealPathMatch::Denied) {
-        sample_row_log("denied", path_text, "", original_text.starts_with(FILE_SCHEME_PREFIX), true);
+        sample_row_log(
+            "denied",
+            path_text,
+            "",
+            original_text.starts_with(FILE_SCHEME_PREFIX),
+            true,
+        );
         return Some(String::new());
     }
     // 只读目录的真实条目在沙盒中没有副本，不能当作缺失目标隐藏

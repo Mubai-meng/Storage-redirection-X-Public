@@ -1,7 +1,7 @@
 // 抽象命名空间 Unix DGRAM socket：守护端绑定与带回执控制命令
 use libc::{
-    AF_UNIX, POLLERR, POLLHUP, POLLIN, POLLNVAL, SOCK_CLOEXEC, SOCK_DGRAM, SOCK_NONBLOCK,
-    SOL_SOCKET, SO_RCVBUF, bind, c_void, poll, pollfd, recv, sendto, setsockopt, sockaddr,
+    AF_UNIX, POLLERR, POLLHUP, POLLIN, POLLNVAL, SO_RCVBUF, SOCK_CLOEXEC, SOCK_DGRAM,
+    SOCK_NONBLOCK, SOL_SOCKET, bind, c_void, poll, pollfd, recv, sendto, setsockopt, sockaddr,
     sockaddr_un, socket,
 };
 use std::fs;
@@ -99,7 +99,12 @@ pub(crate) fn reply_control(
     send_packet(fd, addr, addr_len, &response)
 }
 
-fn send_packet(fd: i32, addr: &sockaddr_un, addr_len: libc::socklen_t, packet: &str) -> io::Result<()> {
+fn send_packet(
+    fd: i32,
+    addr: &sockaddr_un,
+    addr_len: libc::socklen_t,
+    packet: &str,
+) -> io::Result<()> {
     let result = unsafe {
         sendto(
             fd,
@@ -142,11 +147,7 @@ impl ClientSocket {
         if result != 0 {
             return Err(io::Error::last_os_error());
         }
-        Ok(Self {
-            fd,
-            addr,
-            addr_len,
-        })
+        Ok(Self { fd, addr, addr_len })
     }
 
     pub(crate) fn send(&self, level: char, tag: &str, message: &str) -> io::Result<()> {

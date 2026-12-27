@@ -8,8 +8,8 @@ use once_cell::sync::Lazy;
 use std::collections::{HashMap, HashSet};
 use std::fs::File;
 use std::io::{BufRead, BufReader};
-use std::sync::{Mutex, RwLock};
 use std::sync::atomic::{AtomicI64, Ordering};
+use std::sync::{Mutex, RwLock};
 use std::time::UNIX_EPOCH;
 
 const MEDIA_PROVIDER_GOOGLE: &str = "com.google.android.providers.media.module";

@@ -132,7 +132,8 @@ impl MountPlanner {
                 if expanded.len() >= REAL_PATH_WILDCARD_EXPAND_LIMIT {
                     return;
                 }
-                let Some(name) = directory_name_at(directories, real_current, directory_index) else {
+                let Some(name) = directory_name_at(directories, real_current, directory_index)
+                else {
                     break;
                 };
                 directory_index += 1;

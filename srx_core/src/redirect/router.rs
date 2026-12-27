@@ -408,8 +408,8 @@ impl PathRouter {
 
         let redirected =
             generate_redirected_path(&state.storage_root, &state.redirect_target, &resolved);
-        let should_redirect = state.is_sandbox_enabled
-            && (state.is_sandbox_default_enabled || is_sandbox_path_hit);
+        let should_redirect =
+            state.is_sandbox_enabled && (state.is_sandbox_default_enabled || is_sandbox_path_hit);
         if !should_redirect || redirected == resolved {
             self.stats.allowed.fetch_add(1, Ordering::Relaxed);
             let decision = RedirectDecision::allow();
@@ -464,11 +464,7 @@ impl PathRouter {
     }
 }
 
-fn normalize_router_real_paths(
-    rules: &[String],
-    user_id: i32,
-    storage_root: &str,
-) -> Vec<String> {
+fn normalize_router_real_paths(rules: &[String], user_id: i32, storage_root: &str) -> Vec<String> {
     let prefix = format!("{}/", storage_root);
     let mut resolved_paths = Vec::new();
     for rule in rules {

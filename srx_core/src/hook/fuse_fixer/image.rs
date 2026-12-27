@@ -272,7 +272,9 @@ unsafe extern "C" fn find_loaded_module_callback(
     }
     let phdrs = unsafe { std::slice::from_raw_parts(info.dlpi_phdr, info.dlpi_phnum as usize) };
     let Some(header) = phdrs.iter().find(|phdr| {
-        phdr.p_type == PT_LOAD && phdr.p_offset == 0 && phdr.p_filesz >= size_of::<Elf64Ehdr>() as u64
+        phdr.p_type == PT_LOAD
+            && phdr.p_offset == 0
+            && phdr.p_filesz >= size_of::<Elf64Ehdr>() as u64
     }) else {
         return 0;
     };

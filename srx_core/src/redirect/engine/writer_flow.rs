@@ -9,8 +9,8 @@ use crate::platform::paths;
 use crate::redirect::router::{RedirectAction, RedirectDecision};
 use crate::redirect::thumbnail_diag::{self, ThumbnailDecisionDiag};
 use crate::redirect::{policy, writer};
-use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 const WRITER_ALLOWED_LOG_STEP: u64 = 256;
 static WRITER_ALLOWED_LOG_COUNT: AtomicU64 = AtomicU64::new(0);

@@ -60,8 +60,7 @@ pub fn poll_changed() -> bool {
         let len = unsafe { libc::read(fd, buf.as_mut_ptr().cast(), buf.len()) };
         if len <= 0 {
             if len == 0
-                || (len < 0
-                    && !matches!(unsafe { *libc::__errno() }, libc::EAGAIN | libc::EINTR))
+                || (len < 0 && !matches!(unsafe { *libc::__errno() }, libc::EAGAIN | libc::EINTR))
             {
                 enable_fallback_poll();
             }
@@ -78,8 +77,7 @@ pub fn poll_changed() -> bool {
                 enable_fallback_poll();
                 return true;
             }
-            if event.mask
-                & (libc::IN_Q_OVERFLOW | libc::IN_IGNORED | IN_DELETE_SELF | IN_MOVE_SELF)
+            if event.mask & (libc::IN_Q_OVERFLOW | libc::IN_IGNORED | IN_DELETE_SELF | IN_MOVE_SELF)
                 != 0
             {
                 enable_fallback_poll();

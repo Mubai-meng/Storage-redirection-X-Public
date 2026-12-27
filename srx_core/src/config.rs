@@ -2,8 +2,8 @@ use crate::domain::PathMapping;
 use crate::platform::module_paths;
 use once_cell::sync::Lazy;
 use std::collections::{HashMap, HashSet};
-use std::sync::{Arc, Mutex};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
 
 mod fingerprint;
 mod ingest;

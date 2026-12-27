@@ -383,8 +383,11 @@ impl MountPlanner {
             }
         }
 
-        if !self.apply_rule_readonly_and_denied(readonly_real_paths, denied_real_paths, &storage_path)
-        {
+        if !self.apply_rule_readonly_and_denied(
+            readonly_real_paths,
+            denied_real_paths,
+            &storage_path,
+        ) {
             return false;
         }
 
@@ -433,8 +436,11 @@ impl MountPlanner {
         // 映射在沙盒路径之后应用，保持与运行时路由的映射优先顺序一致
         self.apply_rule_path_mappings(path_mappings, &storage_path);
 
-        if !self.apply_rule_readonly_and_denied(readonly_real_paths, denied_real_paths, &storage_path)
-        {
+        if !self.apply_rule_readonly_and_denied(
+            readonly_real_paths,
+            denied_real_paths,
+            &storage_path,
+        ) {
             return false;
         }
 

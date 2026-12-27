@@ -347,8 +347,8 @@ impl MountPlanner {
         let Ok(c_options) = CString::new("mode=000,size=0") else {
             return Err(libc::EINVAL);
         };
-        let flags = (libc::MS_RDONLY | libc::MS_NOSUID | libc::MS_NODEV | libc::MS_NOEXEC)
-            as libc::c_ulong;
+        let flags =
+            (libc::MS_RDONLY | libc::MS_NOSUID | libc::MS_NODEV | libc::MS_NOEXEC) as libc::c_ulong;
         let ret = unsafe {
             mount(
                 c_type.as_ptr(),

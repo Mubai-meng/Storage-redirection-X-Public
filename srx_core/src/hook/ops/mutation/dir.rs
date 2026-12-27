@@ -161,7 +161,13 @@ where
         path_for_decision = Cow::Owned(resolved);
     }
 
-    diagnostic::log_diag_path_event(hub, op_name, "input", path_for_decision.as_ref(), mode as i32);
+    diagnostic::log_diag_path_event(
+        hub,
+        op_name,
+        "input",
+        path_for_decision.as_ref(),
+        mode as i32,
+    );
 
     if !path_utils::is_relevant_storage_path(path_for_decision.as_ref()) {
         diagnostic::record_fast_bypass(op_name, path_for_decision.as_ref());
@@ -184,7 +190,12 @@ where
         return -1;
     }
     if redirect_result.is_redirect() {
-        record_redirect_hit(hub, op_name, path_for_decision.as_ref(), &redirect_result.new_path);
+        record_redirect_hit(
+            hub,
+            op_name,
+            path_for_decision.as_ref(),
+            &redirect_result.new_path,
+        );
         runtime::ensure_redirect_parent_dirs(&redirect_result.new_path, mode);
         if let Ok(c_path) = CString::new(redirect_result.new_path.as_str()) {
             call_original(c_path.as_ptr())

@@ -181,7 +181,10 @@ fn split_existing_log(
     }
     for index in (0..=oldest_index).rev() {
         let destination = segment_path(path, index);
-        fs::rename(destination.with_extension(format!("split-{index}")), destination)?;
+        fs::rename(
+            destination.with_extension(format!("split-{index}")),
+            destination,
+        )?;
     }
     Ok(())
 }

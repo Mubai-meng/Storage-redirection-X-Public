@@ -346,17 +346,23 @@ pub unsafe extern "C" fn hooked_opendir(name: *const c_char) -> *mut libc::DIR {
                     },
                 );
             }
-            runtime::with_redirected_path(hub, "opendir", name, std::ptr::null_mut(), |final_path| {
-                runtime::call_prev(
-                    self_ptr,
-                    || libc::opendir(final_path),
-                    |prev| {
-                        let f: unsafe extern "C" fn(*const c_char) -> *mut libc::DIR =
-                            std::mem::transmute(prev);
-                        f(final_path)
-                    },
-                )
-            })
+            runtime::with_redirected_path(
+                hub,
+                "opendir",
+                name,
+                std::ptr::null_mut(),
+                |final_path| {
+                    runtime::call_prev(
+                        self_ptr,
+                        || libc::opendir(final_path),
+                        |prev| {
+                            let f: unsafe extern "C" fn(*const c_char) -> *mut libc::DIR =
+                                std::mem::transmute(prev);
+                            f(final_path)
+                        },
+                    )
+                },
+            )
         },
     )
 }

@@ -1,6 +1,6 @@
 use super::rules::reduce_real_path_rules;
 use super::{MountPlanner, PrimaryMountFailure};
-use crate::platform::paths;
+use crate::platform::{fs, paths};
 
 impl MountPlanner {
     pub(super) fn apply_excluded_real_paths(
@@ -20,6 +20,11 @@ impl MountPlanner {
             })
         });
         for excluded in reduce_real_path_rules(excluded_paths) {
+            // 缺失目标无法挂载，交给文件 Hook 重定向，不生成真实占位目录
+            if !fs::is_directory(&excluded) {
+                log::debug!("exclude target missing, hook redirect only: {}", excluded);
+                continue;
+            }
             let relative = &excluded[storage_prefix.len()..];
             let source = paths::join(redirect_backend, relative);
             if !self.ensure_writable_mapped_directory(&source, self.app_uid)

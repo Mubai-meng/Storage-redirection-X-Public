@@ -9,20 +9,21 @@
 ![Root](https://img.shields.io/badge/Root-Required-critical)
 ![Zygisk](https://img.shields.io/badge/Zygisk-Required-orange)
 
-Android Zygisk module + Kotlin Compose manager app for storage redirection.
+Android Zygisk module + Kotlin Compose manager app for redirecting app access to shared storage.
 
 </div>
+
+Storage Redirect X redirects app shared-storage operations through Zygisk hooks and mount namespace rules, so apps write to a private sandbox or a designated directory instead of cluttering public folders. Rules are configured per Android user and per app, with optional read-only, inaccessible, and path-mapping exceptions. Cloud rule suggestions, templates, file monitoring, logs, and backup/restore are provided by the manager app.
 
 ## Quick Navigation
 
 - [Prerequisites](#prerequisites)
-- [What It Does](#what-it-does)
-- [Common Use Cases](#common-use-cases)
 - [Quick Start](#quick-start)
-- [In-App Configuration Flow](#in-app-configuration-flow)
-- [How Mapping Works](#how-mapping-works)
+- [Using the Manager App](#using-the-manager-app)
+- [Settings Reference](#settings-reference)
+- [Writing Rules](#writing-rules)
 - [Manual Configuration](#manual-configuration)
-- [Configuration Starter Samples](#configuration-starter-samples)
+- [Cloud Rules](#cloud-rules)
 - [Build](#build)
 - [Support](#support)
 
@@ -30,143 +31,293 @@ Android Zygisk module + Kotlin Compose manager app for storage redirection.
 
 > **IMPORTANT**
 > Before using this project, make sure:
-> - Your device is rooted.
-> - Zygisk is enabled.
-> - The module is installed and the device has been rebooted once.
-
-## What It Does
-
-- Redirects app shared-storage operations through Zygisk hooks and mount namespace rules.
-- Supports separate rules for each Android user (`users.{userId}`) on multi-user devices.
-- Supports per-app real-path rules (`allowed_real_paths`) with read-only (`^`) and inaccessible (`$`) prefixes, and path rewrite rules (`path_mappings`).
-- Supports shared UID synchronization in the manager app so related packages keep consistent rules.
-- Provides runtime logs, file monitor logs, templates, backup/restore, update checks, and UI settings.
-- Provides optional FuseFixer for MediaProvider FUSE path compatibility.
-
-## Common Use Cases
-
-- Keep shared storage cleaner by reducing direct app writes in common folders.
-- Isolate heavy-writing apps to avoid cross-app path pollution.
-- Apply different redirect behavior for owner, secondary user, and work profile users.
-- Fine-tune request-to-final path mapping for compatibility with specific apps.
-- Monitor file operations and inspect whether rules are taking effect.
+>
+> - Your device runs Android 12+ and is rooted.
+> - Zygisk is enabled in your root manager.
+> - The Storage Redirect X module zip is installed and the device has been rebooted at least once.
+> - Root access (and notification permission) is granted to the manager app on first launch.
 
 ## Quick Start
 
 1. Ensure your device is rooted and Zygisk is enabled.
 2. Install the Storage Redirect X module zip in your root manager.
 3. Reboot the device.
-4. Install and open the manager APK.
-5. Grant root permission to the manager app.
-6. Go to `Apps` -> select a user and app -> enable redirect.
-7. Add allowed paths or path mappings, then save.
+4. Install and open the manager APK; grant Root access and notification permission.
+5. On **Home**, confirm the module status says **Module Active**.
+6. Open **Apps**, switch to the target Android user, select the target app, and turn on **Enable Redirect**.
+7. Add paths in **Allowed Paths**, **Read-only Paths**, **Inaccessible Paths**, or **Path Mappings** as needed.
+8. Launch the target app again. Every rule change is saved immediately and stops the target app process so the new rules apply on next launch.
 
-## In-App Configuration Flow
+> **NOTE** There is no separate Save button in the rule editor: switches, paths, and mappings are written to the module config as soon as you change them.
 
-1. Open `Apps` and choose the target user/app.
-2. Turn on `Enable Redirect`.
-3. Optional: add entries in `Allowed Paths`.
-4. Optional: add entries in `Path Mappings` (`request_path` -> `final_path`).
-5. Save config.
+## Using the Manager App
 
-> **NOTE**
-> After saving, the target app process will be stopped automatically to apply changes on next launch.
+The bottom navigation bar has four tabs: **Home**, **Apps**, **Monitor**, and **Settings**.
 
-## How Mapping Works
+### Home
 
-Assume app `com.example` on user `0`.
-When redirect is enabled, the default redirect base is:
+- **Module status**: `Module Active`, `Module Disabled` (enable the module in your root manager and reboot), `Module Not Running` (daemon failed to start or crashed), or `Module Not Installed` (flash the module and reboot).
+- **Redirected Apps** and **Redirect Count**: overview of enabled apps and redirect activity.
+- **Quick actions**:
+  - **Rule templates**: manage reusable rule sets.
+  - **Module logs**: view redirect and hook records.
+  - **Restart media tool**: restarts MediaProvider so new rules take effect right away. This also closes apps with redirection enabled; gallery and camera may be briefly unavailable, and a confirmation dialog is shown first. Unavailable when the module is not running.
+- **Device info**: Android version, kernel, SELinux status, device model, and architecture.
+
+### Apps
+
+- **Switch User**: choose the Android user to configure (owner, secondary user, work profile, etc.).
+- **Search apps** and **Filter**: show system apps, put redirected apps first, and sort by name or install time.
+- **REDIRECTED** and **SHARED UID** tags mark apps that are enabled or share a UID with other packages.
+- Tap an app to open its rule configuration page (see [Settings Reference](#settings-reference)).
+- Multi-select mode supports **Apply template** (merge or replace, enabling the redirect switch) and **Restore rules** (removes all allowed and mapped paths while keeping the redirect switch unchanged).
+- Top-bar actions on the rule page (or the app list) let you **Choose template** or **Save current config as template**; a template requires at least one allowed path or path mapping.
+
+### Monitor, Logs and Templates
+
+- **Monitor**: shows file access records (app/package/path search, operation and writer filters, **Load older records**, and **Clear monitor records**). Records appear only after **File monitoring** is enabled in Settings and apps access shared storage.
+- **Logs**: keyword filter, refresh, export, and clear for the module running log.
+- **Templates**: add, edit, and delete templates; apply a saved template to an app in **Merge** or **Replace** mode.
+
+## Settings Reference
+
+### App rule settings
+
+Opened from **Apps** → select a user and app. All changes here take effect immediately; the target app is stopped automatically.
+
+| Setting | Meaning and use |
+| --- | --- |
+| **Enable Redirect** | Master switch for this app and user. Disabling keeps the saved rules so you can turn it back on later. |
+| **Sandbox** | Whether unmatched shared-storage paths are redirected to the app's private sandbox (`/storage/emulated/<userId>/Android/data/<package>/sdcard`). Defaults to off for system apps and on for other apps. When off, only rules you configure are applied and unmatched paths stay real. |
+| **Default rule** | Shown when **Sandbox** is on. On (default): all unmatched paths go to the sandbox. Off: only paths listed in **Sandbox paths** go to the sandbox; everything else stays real. |
+| **Sandbox paths** | Shown when **Sandbox** is on and **Default rule** is off. Relative paths (without `!`, `^`, `$`, or wildcards) that will be redirected to the sandbox. |
+| **Cloud rules** card | Shows a recommendation for the selected app when **Use cloud rules** is enabled, or an **Enable** button to turn it on globally. See [Cloud Rules](#cloud-rules). |
+| **Allowed Paths** | Real paths the app may access directly, stored in `allowed_real_paths`. Also manages `!` exclusion rules (shown with an **Excluded** tag). |
+| **Read-only Paths** | `^` rules stored in `allowed_real_paths`: the real directory is restored and mounted read-only. |
+| **Inaccessible Paths** | `$` rules stored in `allowed_real_paths`: the path is covered by an empty read-only mount and hidden from MediaStore. |
+| **Path Mappings** | `request_path` → `final_path` rewrites. When the app accesses the request path, it actually reads and writes the final path. |
+| **Shared UID** card | Lists packages sharing the app's UID. Switching or configuring any of them synchronizes the others. |
+
+Each path row can be tapped to edit and has a delete button; each section has an **Add** button that opens the directory browser. Mapping rows have **Add Mapping** with **Request Path** and **Final Path** fields, and both fields also support directory selection.
+
+### Settings page
+
+| Group | Setting | Meaning and use |
+| --- | --- | --- |
+| Appearance | **Theme** | Opens the theme page (see below). |
+| Appearance | **Language** | Follow System, English, or 简体中文; recreates the activity to apply. |
+| Cloud rules | **Use cloud rules** | Global preference shared by all apps and Android users. |
+| File monitor | **File monitoring** | Enables file operation monitoring for MediaProvider and redirected apps. Requires Root. |
+| File monitor | **File monitor retention** | How long monitor records are kept: 1 hour, 6 hours, 1 day, 3 days, 7 days (default), 30 days, or **Keep until cleared**. |
+| Tools | **FuseFixer** | Normalizes hidden Unicode marks in MediaProvider FUSE path checks for compatibility. Requires Root. |
+| Tools | **Logs** | Opens the module running log. |
+| Backup & Restore | **Backup package configs and templates** | Exports package configs and templates as a ZIP via the system file picker. Requires Root. |
+| Backup & Restore | **Restore package configs and templates** | Imports a previously exported ZIP (or JSON/plain-text config) via the system file picker. Requires Root. |
+| About | **About** | App version, project repository, and open source licenses. |
+| About | **Check for Updates** | Opens the update page. |
+
+### Theme page
+
+| Setting | Meaning and use |
+| --- | --- |
+| **Theme mode** | Follow System, Light, or Dark. |
+| **Dynamic color** | Use system dynamic color (Material You). |
+| **Theme color** | Accent color; defaults to System, or pick one of the provided colors. |
+| **Color style** / **Color spec** | Color palette style and specification. |
+| **Floating bottom bar** | Overlay the bottom navigation bar on page content. |
+| **Top bar blur** / **Bottom bar blur** | Blur and translucency for the top and bottom bars. |
+| **Predictive back gesture** | Enable predictive back animation support. |
+| **Page scale** | Adjust overall UI scale. |
+
+### Update page
+
+| Setting | Meaning and use |
+| --- | --- |
+| **Check on launch** | Automatically check for updates when the app starts. |
+| **Update channel** | Stable or Test. |
+| **Check now** | Run an update check immediately and show a download option if a newer version is found. |
+
+## Writing Rules
+
+### Path format and restrictions
+
+- All paths are **relative to `/storage/emulated/<userId>`**. For user `0`, `Download/MyApp` means `/storage/emulated/0/Download/MyApp`; for user `10`, the same rule means `/storage/emulated/10/Download/MyApp`.
+- Do not start a path with `/`, and do not use `.` or `..` segments.
+- The `Android` directory is always accessible. In the manager UI, `!` exclusions, `^` read-only rules, and `$` inaccessible rules are only accepted under `Android/media`; attempts under other `Android` paths are rejected.
+- Do not configure Android private storage such as `Android/data`, `Android/media`, or `Android/obb`. The manager explicitly rejects `Android/data`. As one exception, a mapping's **Request Path** may use a subdirectory inside this app's own `Android/data/<package>/` folder other than `sdcard`.
+- In the manager UI, paths do not support `*`/`?` wildcards. In manual JSON configuration, `allowed_real_paths` supports `*` and `?` wildcards; `path_mappings` and `sandbox_paths` do not.
+- `path_mappings` accepts only plain relative paths: `!`, `^`, `$`, `*`, and `?` are not supported, and `request_path` and `final_path` cannot be identical.
+
+### Rule types and prefixes
+
+Real-path rules share one list (`allowed_real_paths`) and are distinguished by a prefix:
+
+| Prefix | UI section | Behavior |
+| --- | --- | --- |
+| none | **Allowed Paths** | Restore the real directory so the app reads and writes the real path. |
+| `!` | **Allowed Paths** (**Excluded** tag) | Exclude from a broader allowed/wildcard rule; fall back to the default redirect. |
+| `^` | **Read-only Paths** | Restore the real directory and mount it read-only; reads see real content, writes fail with `EROFS`. |
+| `$` | **Inaccessible Paths** | Cover the path with an empty read-only mount and hide matching MediaStore rows; opening, listing, and writing fail while `stat` still reports the directory itself. |
+
+### Priority order
+
+With app `com.example` on user `0`, the default redirect base when **Sandbox** is on is:
 
 ```text
 /storage/emulated/0/Android/data/com.example/sdcard
 ```
 
-So by default, app access like:
-
-```text
-/storage/emulated/0/DCIM/MyApp/a.jpg
-```
-
-is redirected to:
-
-```text
-/storage/emulated/0/Android/data/com.example/sdcard/DCIM/MyApp/a.jpg
-```
-
-Then exception rules are applied on top of that default behavior:
+Rules are evaluated in this order (first match wins):
 
 | Priority | Rule | Behavior |
 | --- | --- | --- |
-| 1 | `allowed_real_paths` with `$` | Matched paths are inaccessible: reads and writes fail, and MediaStore rows are hidden. |
+| 1 | `allowed_real_paths` with `$` | Inaccessible: reads and writes fail, MediaStore rows hidden. Takes precedence over mappings, exclusions, and allowed rules. |
 | 2 | `path_mappings` | Longest matching `request_path` prefix rewrites to `final_path`. |
-| 3 | `allowed_real_paths` exclusions | Rules prefixed with `!` are treated as not allowed and go back to fallback redirect. |
-| 4 | `allowed_real_paths` | Matched path is restored to the same real path instead of the default redirect path. |
-| 5 | `allowed_real_paths` with `^` | Matched path is restored to the real path and mounted read-only; writes fail with `EROFS`. |
-| 6 | Fallback redirect | Other storage paths are moved under the default redirect base. |
+| 3 | `allowed_real_paths` with `!` | Excluded: go back to the default redirect target. |
+| 4 | `sandbox_paths` | When **Sandbox** is on and **Default rule** is off, matched paths go to the app sandbox (ahead of allowed rules). |
+| 5 | `allowed_real_paths` (plain or `^`) | Restore the real path; with `^`, mount it read-only. |
+| 6 | Fallback redirect | When **Sandbox** is on and either **Default rule** is on or `sandbox_paths` matched, move the path under the default redirect base. |
+| 7 | Keep original path | When **Sandbox** is off, or **Default rule** is off and `sandbox_paths` did not match. |
 
-How user-input relative paths are resolved:
+### Step-by-step: adding rules in the UI
 
-- If current user is `0`:
-  - `path_mappings.request_path = "DCIM/MyApp"` -> `/storage/emulated/0/DCIM/MyApp`
-  - `path_mappings.final_path = "Pictures/MyApp"` -> `/storage/emulated/0/Pictures/MyApp`
-  - `allowed_real_paths = "Download/Public"` -> `/storage/emulated/0/Download/Public`
-- If current user is `10`, the same config becomes:
-  - `/storage/emulated/10/DCIM/MyApp`
-  - `/storage/emulated/10/Pictures/MyApp`
-  - `/storage/emulated/10/Download/Public`
+1. Open **Apps**, select the user and app, and turn on **Enable Redirect**.
+2. Configure **Sandbox** / **Default rule** first:
+   - Keep **Default rule** on to redirect everything except your exceptions (typical usage).
+   - Turn **Default rule** off and add **Sandbox paths** to redirect only selected folders.
+   - Turn **Sandbox** off to apply only explicit path rules.
+3. To add a real-path rule, tap **Add Path** (Allowed Paths), **Add Read-only Path**, or **Add Inaccessible Path**:
+   - The directory browser opens on **Internal storage** or **App private storage**. You can search the current folder, show hidden folders, sort by name, and multi-select folders.
+   - Tap the mode button in the browser to cycle between **Allow access**, **Exclude folders**, **Read-only folders**, and **Inaccessible folders**, then tap the confirm button (Add / Exclude / Read-only / Inaccessible).
+   - Alternatively, tap an existing rule row to edit its path text; the prefix is preserved, and the row's tag identifies its mode.
+4. To add a mapping, tap **Add Mapping**, enter **Request Path** and **Final Path** as relative paths (or use the browser to pick a single directory for each), and confirm. The two paths must differ.
+5. Verify in **Monitor** or **Logs**, then relaunch the target app. The app is stopped automatically after each change.
 
-`path_mappings` example:
+Common validation messages: path cannot be empty, must be relative (no leading `/`), cannot contain `..`, cannot be under `Android/data`, the `Android` folder is always accessible (only `Android/media` can be excluded/read-only/inaccessible), wildcards are not supported in the UI, mapping paths do not support `!` or `^` prefixes, and request/final paths must differ.
 
-- Rule: `DCIM/MyApp -> Pictures/MyApp`
-- Input: `/storage/emulated/0/DCIM/MyApp/a.jpg`
-- Output: `/storage/emulated/0/Pictures/MyApp/a.jpg`
+### Common examples
 
-If no rule matches:
+All examples assume user `0` and app `com.example`.
 
-- Input: `/storage/emulated/0/Download/a.txt`
-- Output: `/storage/emulated/0/Android/data/com.example/sdcard/Download/a.txt`
+**1. Default redirect with one shared folder allowed**
 
-If path matches `allowed_real_paths`:
+Goal: redirect all shared-storage writes to `/storage/emulated/0/Android/data/com.example/sdcard`, except `Download/Shared` which should stay in real shared storage.
 
-- Allowed path: `Download/Public`
-- Input: `/storage/emulated/0/Download/Public/a.txt`
-- Output: unchanged
+- UI: **Sandbox** on, **Default rule** on, add `Download/Shared` under **Allowed Paths**.
+- JSON:
 
-If an exclusion rule matches:
+```json
+{
+  "users": {
+    "0": {
+      "enabled": true,
+      "allowed_real_paths": ["Download/Shared"]
+    }
+  }
+}
+```
 
-- Allowed path: `Download/*`
-- Exclusion path: `!Download/Private`
-- Input: `/storage/emulated/0/Download/Private/a.txt`
-- Output: `/storage/emulated/0/Android/data/com.example/sdcard/Download/Private/a.txt`
+- `/storage/emulated/0/DCIM/MyApp/a.jpg` → `/storage/emulated/0/Android/data/com.example/sdcard/DCIM/MyApp/a.jpg`
+- `/storage/emulated/0/Download/Shared/a.txt` → unchanged
 
-If a read-only rule matches:
+**2. Allow a parent folder, exclude one child**
 
-- Read-only path: `^Documents/MyApp`
-- Input: `/storage/emulated/0/Documents/MyApp/a.txt`
-- Output: unchanged; reads see real content, writes fail with `EROFS`.
+Goal: keep `Pictures` real except `Pictures/Private`, which should be redirected to the sandbox.
 
-If an inaccessible rule matches:
+- UI: add `Pictures` in **Allowed Paths**, then use the browser's **Exclude folders** mode for `Pictures/Private` (displayed as an **Excluded** tag in the same section).
+- JSON:
 
-- Inaccessible path: `$Download/Private`
-- Input: `/storage/emulated/0/Download/Private/a.txt`
-- The path is covered by an empty read-only mount: opening, listing, and writing fail, while `stat` still reports the directory itself.
+```json
+{
+  "users": {
+    "0": {
+      "enabled": true,
+      "allowed_real_paths": ["Pictures", "!Pictures/Private"]
+    }
+  }
+}
+```
 
-### When `allowed_real_paths` and `path_mappings` Are Both Set
+- `/storage/emulated/0/Pictures/photo.jpg` → unchanged
+- `/storage/emulated/0/Pictures/Private/secret.jpg` → `/storage/emulated/0/Android/data/com.example/sdcard/Pictures/Private/secret.jpg`
 
-They can be used together. Practical behavior:
+**3. Read-only reference folder and inaccessible folder**
 
-1. No overlap: each rule does its own job\
-`allowed_real_paths` restores listed directories to real paths, while `path_mappings` rewrites listed request directories to different final directories.
-2. Parent + child overlap: child mapping still applies\
-Example: allow `DCIM`, and map `DCIM/MyApp -> Pictures/MyApp`. Other files under `DCIM` stay in real `DCIM`, but `DCIM/MyApp` goes to mapped target.
-3. Exact same path in both: mapping wins\
-Example: allow `Download/Public`, and map `Download/Public -> Documents/Public`. Final path follows mapping target `Documents/Public`.
+Goal: let the app read `Documents/Templates` but not modify it, and hide `Download/Private` completely.
 
-This matches implementation order: runtime routing evaluates mappings before allowed rules, and mount preparation restores allowed paths before applying mappings.
+- UI: add `Documents/Templates` under **Read-only Paths**, add `Download/Private` under **Inaccessible Paths**.
+- JSON:
+
+```json
+{
+  "users": {
+    "0": {
+      "enabled": true,
+      "allowed_real_paths": ["^Documents/Templates", "$Download/Private"]
+    }
+  }
+}
+```
+
+- `^Documents/Templates`: reads see real files, writes fail with `EROFS`.
+- `$Download/Private`: open/list/write fail; matching MediaStore rows are hidden.
+
+**4. Rewrite a request path to another final path**
+
+Goal: the app still calls `DCIM/MyApp`, but files actually land in `Pictures/MyApp`.
+
+- UI: **Add Mapping** with **Request Path** `DCIM/MyApp` and **Final Path** `Pictures/MyApp`.
+- JSON:
+
+```json
+{
+  "users": {
+    "0": {
+      "enabled": true,
+      "path_mappings": {
+        "DCIM/MyApp": "Pictures/MyApp"
+      }
+    }
+  }
+}
+```
+
+- `/storage/emulated/0/DCIM/MyApp/a.jpg` → `/storage/emulated/0/Pictures/MyApp/a.jpg`
+
+**5. Redirect only selected folders (custom sandbox paths)**
+
+Goal: leave all paths real except `Download/Cache` and `Movies/Temp`, which go to the app sandbox.
+
+- UI: **Sandbox** on, **Default rule** off, add the two folders under **Sandbox paths**.
+- JSON:
+
+```json
+{
+  "users": {
+    "0": {
+      "enabled": true,
+      "sandbox_enabled": true,
+      "sandbox_default_enabled": false,
+      "sandbox_paths": ["Download/Cache", "Movies/Temp"]
+    }
+  }
+}
+```
+
+### When `allowed_real_paths` and `path_mappings` are both set
+
+1. No overlap: each rule does its own job.
+2. Parent + child overlap: the child mapping still applies. For example, allow `DCIM` and map `DCIM/MyApp -> Pictures/MyApp`; other files under `DCIM` stay real, while `DCIM/MyApp` follows the mapping.
+3. Exact same path in both: the mapping wins. For example, allow `Download/Public` and map `Download/Public -> Documents/Public`; the final path is `Documents/Public`.
+
+### Shared UID and multi-user configuration
+
+- Apps sharing a UID synchronize their redirect switch and rule configuration.
+- Each Android user has an independent `users.<userId>` block. Paths in each block are resolved against that user's `/storage/emulated/<userId>`.
 
 ## Manual Configuration
 
-Config directory on device:
+The config directory on the device is:
 
 ```text
 /data/adb/modules/storage.redirect.x/config/
@@ -180,25 +331,32 @@ Config directory on device:
 ```json
 {
   "file_monitor_enabled": true,
-  "fuse_fixer_enabled": false
+  "fuse_fixer_enabled": false,
+  "file_monitor_retention_seconds": 604800
 }
 ```
 
-- `file_monitor_enabled`: enables file operation monitoring for MediaProvider and redirected apps.
-- `fuse_fixer_enabled`: enables the optional MediaProvider FUSE path compatibility hook.
+- `file_monitor_enabled`: enable file operation monitoring for MediaProvider and redirected apps (matches the **File monitoring** switch).
+- `fuse_fixer_enabled`: enable the optional MediaProvider FUSE path compatibility hook (matches the **FuseFixer** switch).
+- `file_monitor_retention_seconds`: monitor log retention in seconds; matches **File monitor retention**. `604800` (7 days) is the default; `0` means keep until cleared manually.
 
-### `apps/<package>.json` Template
+### `apps/<package>.json`
 
 ```json
 {
   "users": {
     "0": {
       "enabled": true,
+      "sandbox_enabled": true,
+      "sandbox_default_enabled": true,
+      "sandbox_paths": ["Download/Cache"],
       "allowed_real_paths": [
         "Download/MyApp",
         "Documents/MyApp",
         "Pictures/*",
-        "!Pictures/Private"
+        "!Pictures/Private",
+        "^Documents/ReadOnly",
+        "$Download/Private"
       ],
       "path_mappings": {
         "DCIM/MyApp": "Pictures/MyApp"
@@ -208,7 +366,12 @@ Config directory on device:
 }
 ```
 
-`path_mappings` also accepts the compatibility array form:
+- `enabled`: redirect master switch for this user; defaults to `true` when the user block exists.
+- `sandbox_enabled`: whether unmatched paths redirect to the app sandbox; omitted means off for system apps and on for other apps.
+- `sandbox_default_enabled`: when the sandbox is on, whether unmatched paths redirect to the sandbox; defaults to `true`. When `false`, only `sandbox_paths` are redirected.
+- `sandbox_paths`: relative paths redirected to the sandbox when `sandbox_default_enabled` is `false`; no prefixes or wildcards.
+- `allowed_real_paths`: relative paths with optional `!`, `^`, `$` prefixes; manual JSON also supports `*` and `?` wildcards.
+- `path_mappings`: object form `{"request_path": "final_path"}`. The array compatibility form is also accepted:
 
 ```json
 {
@@ -221,31 +384,9 @@ Config directory on device:
 }
 ```
 
-### Path Rules
+### Minimal and multi-user samples
 
-- Paths are relative to `/storage/emulated/<userId>`.
-- Do not start with `/`.
-- Do not include `.` or `..` path segments.
-- Do not configure Android private storage such as `Android/data`, `Android/media`, or `Android/obb`; the manager rejects `Android/data`.
-- `sandbox_enabled`: whether unmatched paths redirect to the app sandbox by default; system apps default to `false`, other apps to `true`. When off, only configured rules apply.
-- `sandbox_default_enabled`: when the sandbox is on, whether unmatched paths are redirected to the app sandbox; defaults to `true`. When off, only paths in `sandbox_paths` are redirected to the sandbox.
-- `sandbox_paths`: relative paths redirected to the app sandbox when `sandbox_enabled` is on and `sandbox_default_enabled` is off. All other paths stay real.
-- `allowed_real_paths` supports `*` and `?` wildcards.
-- `allowed_real_paths` supports `!` exclusion prefix, for example `!Download/Private`.
-- `allowed_real_paths` supports `^` read-only prefix, for example `^Documents/MyApp`.
-- `allowed_real_paths` supports `$` inaccessible prefix, for example `$Download/Private`; it takes precedence over mappings, exclusions, and allowed rules.
-- `path_mappings` only accepts plain relative paths; `!`, `^`, `$`, `*`, and `?` are not supported there.
-- `request_path` and `final_path` cannot be identical.
-
-### Apply Manual Changes
-
-- Manager app saves automatically stop affected apps so changes apply on next launch.
-- When module service is running, manual JSON changes under `config/apps` are watched and effective config changes automatically stop affected packages.
-- If changes are not applied, run module action `Reload Redirect`, restart affected apps, or reboot the device.
-
-## Configuration Starter Samples
-
-### Minimal Per-App Config
+Minimal config for user `0`:
 
 ```json
 {
@@ -257,7 +398,7 @@ Config directory on device:
 }
 ```
 
-### Multi-User Config Sample
+Different rules for the owner (`0`) and a work profile (`10`):
 
 ```json
 {
@@ -277,82 +418,34 @@ Config directory on device:
 }
 ```
 
+### Applying manual changes
+
+- While the module service is running, changes under `config/apps` are watched; effective changes automatically stop the affected packages so the new rules apply on next launch.
+- If changes do not apply, restart the affected apps, use **Restart media tool** on **Home**, or reboot the device.
+
+## Cloud Rules
+
+**Use cloud rules** is a global manager preference (in **Settings** or from a cloud-rule card), shared across all apps and Android users. When enabled, the card on each app's rule page shows a short recommendation, and turning on **Enable Redirect** automatically merges matching native SRX rules from [Kindness-Net/storage-redirection-x-rules](https://github.com/Kindness-Net/storage-redirection-x-rules). Existing manual settings take precedence, shared UID packages stay synchronized, and the offline catalog cache is refreshed on demand when older than 24 hours. If the catalog is unavailable, local settings still apply. Turning it off only stops future automatic imports; existing configs and files are kept.
+
 ## Build
 
-首次构建前初始化底层库子模块：
+Supported ABIs: `arm64-v8a` and `x86_64`. Initialize submodules before the first build:
 
 ```bash
 git submodule update --init
 git -C srx_core/third_party/lsplant submodule update --init --recursive -- lsplant/src/main/jni/external/dex_builder
 ```
 
-CMake 会下载并校验固定版本的官方 libcxx 包，用于构建 LSPlant 标准库模块。
-
-Supported ABIs:
-
-- `arm64-v8a`
-- `x86_64`
-
-Build Zygisk module:
+CMake downloads and verifies a pinned official libcxx package for LSPlant. Build commands:
 
 ```bash
-PYTHONUTF8=1 python scripts/build.py build-zygisk
-PYTHONUTF8=1 python scripts/build.py build-zygisk --debug
 PYTHONUTF8=1 python scripts/build.py build-zygisk --abi arm64-v8a
-PYTHONUTF8=1 python scripts/build.py build-zygisk --abi x86_64 --debug
-```
-
-The module zip is written to `build/zygisk/` as:
-
-```text
-Storage-Redirect-X_v<version>-<abi-or-zygisk>.zip
-```
-
-Build APK:
-
-```bash
-PYTHONUTF8=1 python scripts/build.py build-apk
 PYTHONUTF8=1 python scripts/build.py build-apk --abi arm64-v8a
-```
-
-The release APK is moved to `build/apk/` as:
-
-```text
-Storage-Redirect-X_<version>_<abi-or-universal>.apk
-```
-
-Build all:
-
-```bash
 PYTHONUTF8=1 python scripts/build.py build-all
-PYTHONUTF8=1 python scripts/build.py build-all --debug
 ```
 
-Useful options:
-
-- `--abi arm64-v8a|x86_64`: build only one ABI.
-- `--debug`: keep symbols, disable LTO, and skip strip for easier crash stack analysis.
-- `--ndk <path>`: specify Android NDK path for module builds.
-- `-v`: show verbose build logs.
-
-## Build Requirements
-
-- Python 3.10+
-- JDK with `javac` available
-- Android SDK with build-tools (`d8`) and platform `android-37.0`
-- Android NDK `30.0.16248370`, matching the libcxx version used by LSPlant
-- CMake 3.28+
-- Ninja
-- Rust toolchain (`>= 1.93.1`) with Android targets installed
+Useful options: `--abi arm64-v8a|x86_64`, `--debug`, `--ndk <path>`, `-v`. Module zips go to `build/zygisk/`; release APKs go to `build/apk/`. Requirements: Python 3.10+, JDK with `javac`, Android SDK build-tools (`d8`) and platform `android-37.0`, Android NDK `30.0.16248370`, CMake 3.28+, Ninja, and Rust `>= 1.93.1` with Android targets.
 
 ## Support
 
-If you like my work, please consider supporting ongoing maintenance through [Afdian](https://afdian.com/a/KiritoXD). Your support helps keep the project sustainable. Thank you!
-
-## Cloud Rules
-
-`Use cloud rules` is a global manager preference, shared across all app configuration pages and Android users managed by the app. Enable it once from a cloud-rule card or Settings. The card then shows a short recommendation for the selected app. Each app retains its own redirection switch.
-
-When cloud rules are enabled, turning on an app's redirection automatically merges its matching native SRX rules from [Kindness-Net/storage-redirection-x-rules](https://github.com/Kindness-Net/storage-redirection-x-rules). Existing manual settings take precedence, and shared UID packages keep synchronized configurations. If the catalog is unavailable, the switch still uses local settings.
-
-The manager uses an offline cache and refreshes it on demand when older than 24 hours. Turning off cloud rules stops future automatic imports; existing app configurations and files remain intact. Migration details are documented in the rule repository.
+If you like this project, consider supporting ongoing maintenance through [Afdian](https://afdian.com/a/KiritoXD). Contributions and issue reports are welcome on GitHub.
